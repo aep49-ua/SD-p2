@@ -173,6 +173,7 @@ public class WM_FO {
         System.out.println("\n--- Modo Interactivo Field Operator (" + idOperador + ") ---");
         System.out.println("Introduce las peticiones en formato: <idWS>#<duracion_segundos>");
         System.out.println("Escribe 'lista' para ver las estaciones o 'salir' para terminar.");
+        System.out.println("Altas: alta_operario#<FO-xx>#<nombre> | alta_estacion#<WS-xx>#<ubicación>");
 
         while (true) {
             System.out.print("\nWM_FO> ");
@@ -183,6 +184,19 @@ public class WM_FO {
             // 'lista' enseña las estaciones que ha publicado Central
             if (entrada.equalsIgnoreCase("lista")) {
                 mostrarEstaciones();
+                continue;
+            }
+
+            // altas por Kafka: alta_operario#FO-xx#nombre y alta_estacion#WS-xx#ubicación
+            String minus = entrada.toLowerCase();
+            if (minus.startsWith("alta_operario#") || minus.startsWith("alta_estacion#")) {
+                String[] alta = entrada.split("#", 3);
+                if (alta.length < 3 || alta[1].trim().isEmpty() || alta[2].trim().isEmpty()) {
+                    System.out.println("Formato: alta_operario#<FO-xx>#<nombre> | alta_estacion#<WS-xx>#<ubicación>");
+                } else {
+                    String tipo = alta[0].equalsIgnoreCase("alta_operario") ? "ALTA_OPERARIO" : "ALTA_ESTACION";
+                    producer.send("water-requests-topic", tipo + "#" + idOperador + "#" + alta[1].trim() + "#" + alta[2].trim());
+                }
                 continue;
             }
 
@@ -210,6 +224,7 @@ public class WM_FO {
             case "AUTHORIZED": return "RIEGO AUTORIZADO";
             case "DENIED": return "PETICIÓN DENEGADA";
             case "FINISHED": return "RIEGO FINALIZADO";
+            case "REGISTERED": return "ALTA REALIZADA";
             default: return resultado;
         }
     }

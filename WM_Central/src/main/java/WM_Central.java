@@ -71,6 +71,45 @@ public class WM_Central {
 		}
 	}
 
+	// da de alta un operario ("OPERARIO") o una estación ("ESTACION"); la usan la consola de Central y los operarios por Kafka
+	// devuelve {resultado, mensaje}: resultado es REGISTERED si se ha dado de alta o DENIED si no
+	public static String[] ejecutarAlta(String tipo, String id, String dato) {
+		id = id == null ? "" : id.trim();
+		dato = dato == null ? "" : dato.trim();
+		try {
+			if (tipo.equals("OPERARIO")) {
+				if (!id.startsWith("FO-") || id.length() <= 3) {
+					return new String[] {"DENIED", "El id del operario debe tener el formato FO-xx"};
+				}
+				if (dato.isEmpty()) {
+					return new String[] {"DENIED", "Falta el nombre del operario"};
+				}
+				if (EstacionDAO.registrarOperario(id, dato)) {
+					EventosCentral.add("Operario " + id + " (" + dato + ") dado de alta");
+					return new String[] {"REGISTERED", "Operario " + id + " dado de alta"};
+				}
+				return new String[] {"DENIED", "El operario " + id + " ya existe"};
+
+			} else if (tipo.equals("ESTACION")) {
+				if (!id.startsWith("WS-") || id.length() <= 3) {
+					return new String[] {"DENIED", "El id de la estación debe tener el formato WS-xx"};
+				}
+				if (dato.isEmpty()) {
+					return new String[] {"DENIED", "Falta la ubicación de la estación"};
+				}
+				if (EstacionDAO.altaEstacion(id, dato)) {
+					EventosCentral.add("Estación " + id + " (" + dato + ") dada de alta. DESCONECTADA hasta que se conecte su monitor");
+					return new String[] {"REGISTERED", "Estación " + id + " dada de alta (DESCONECTADA hasta que se conecte)"};
+				}
+				return new String[] {"DENIED", "La estación " + id + " ya existe"};
+			}
+			return new String[] {"DENIED", "Tipo de alta desconocido: " + tipo};
+		} catch (Exception e) {
+			System.err.println(e.getMessage());
+			return new String[] {"DENIED", "Error: " + e.getMessage()};
+		}
+	}
+
 	/**
 	 * @param args
 	 */
@@ -182,8 +221,14 @@ public class WM_Central {
 						} else if (comando.equals("ACTIVATE") && partes.length >= 2) {
 							System.out.println(ejecutarComando("ACTIVATE", partes[1].trim(), 0));
 
+						} else if (comando.equals("ALTA_OPERARIO") && partes.length >= 3) {
+							System.out.println(ejecutarAlta("OPERARIO", partes[1], partes[2])[1]);
+
+						} else if (comando.equals("ALTA_ESTACION") && partes.length >= 3) {
+							System.out.println(ejecutarAlta("ESTACION", partes[1], partes[2])[1]);
+
 						} else if (!entrada.isEmpty()) {
-							System.out.println("Órdenes: START#<ws|TODAS>#<segundos> | BLOCK#<ws|TODAS> | ACTIVATE#<ws|TODAS>");
+							System.out.println("Órdenes: START#<ws|TODAS>#<segundos> | BLOCK#<ws|TODAS> | ACTIVATE#<ws|TODAS> | ALTA_OPERARIO#<FO-xx>#<nombre> | ALTA_ESTACION#<WS-xx>#<ubicación>");
 						}
 					} catch (NumberFormatException e) {
 						System.out.println("La duración debe ser un número entero.");

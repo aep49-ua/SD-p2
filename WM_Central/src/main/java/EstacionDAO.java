@@ -78,6 +78,32 @@ public class EstacionDAO {
         }
     }
 
+    // da de alta un operario nuevo; devuelve false si ya existía (no se toca el existente)
+    public static boolean registrarOperario(String idOperario, String nombre) throws Exception {
+        String sql = "INSERT OR IGNORE INTO operarios (id, nombre, activo) VALUES (?, ?, 1)";
+        try (Connection con = DatabaseInitializer.conectar();
+             PreparedStatement pstmt = con.prepareStatement(sql)) {
+            pstmt.setString(1, idOperario);
+            pstmt.setString(2, nombre);
+            return pstmt.executeUpdate() > 0;
+        } catch (SQLException ex) {
+            throw new Exception("Error BD (registrarOperario): " + ex.getMessage());
+        }
+    }
+
+    // da de alta una estación nueva como DESCONECTADA hasta que su monitor se registre; devuelve false si ya existía
+    public static boolean altaEstacion(String idEstacion, String ubicacion) throws Exception {
+        String sql = "INSERT OR IGNORE INTO estaciones (id, ubicacion, estado) VALUES (?, ?, 'DESCONECTADA')";
+        try (Connection con = DatabaseInitializer.conectar();
+             PreparedStatement pstmt = con.prepareStatement(sql)) {
+            pstmt.setString(1, idEstacion);
+            pstmt.setString(2, ubicacion);
+            return pstmt.executeUpdate() > 0;
+        } catch (SQLException ex) {
+            throw new Exception("Error BD (altaEstacion): " + ex.getMessage());
+        }
+    }
+
     // el operario tiene que estar en la tabla y estar activo
     public static boolean operarioValido(String idOperario) throws Exception {
         String sql = "SELECT 1 FROM operarios WHERE id = ? AND activo = 1";

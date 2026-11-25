@@ -44,7 +44,9 @@ public class WateringConsumer implements Runnable {
 
                     try {
                         // según el topic, es una petición de riego o telemetría de una estación
-                        if (topic.equals("water-requests-topic")) {
+                        if (topic.equals("water-requests-topic") && (mensaje.startsWith("ALTA_OPERARIO#") || mensaje.startsWith("ALTA_ESTACION#"))) {
+                            procesarAlta(mensaje);
+                        } else if (topic.equals("water-requests-topic")) {
                             procesarSolicitudRiego(mensaje, record.timestamp());
                         } else if (topic.equals("wm-telemetria")) {
                             procesarTelemetria(mensaje);
@@ -59,6 +61,20 @@ public class WateringConsumer implements Runnable {
         } finally {
             consumer.close();
         }
+    }
+
+    // alta de un operario o estación pedida desde la terminal de un operario; trama: ALTA_OPERARIO#<solicitante>#<FO-xx>#<nombre>
+    private void procesarAlta(String mensaje) {
+        System.out.println("\n[Central - Alta recibida]: " + mensaje);
+        String[] partes = mensaje.split("#", 4);
+        if (partes.length < 4) {
+            return;
+        }
+        String solicitante = partes[1].trim();
+        String tipo = partes[0].equals("ALTA_OPERARIO") ? "OPERARIO" : "ESTACION";
+        String[] r = WM_Central.ejecutarAlta(tipo, partes[2], partes[3]);
+        // la respuesta va dirigida al operario que la pidió
+        producer.notificarOperario(solicitante, partes[2].trim(), r[0], r[1]);
     }
 
     // valida la petición del operario y, si todo está bien, autoriza el riego
