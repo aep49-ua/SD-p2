@@ -25,7 +25,7 @@ public class DatabaseInitializer {
                 + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
                 + "id_estacion TEXT NOT NULL, "
                 + "motivo TEXT NOT NULL CHECK(motivo IN ('HELADA', 'LLUVIA')), "
-                + "temperatura REAL, "
+                + "temperatura REAL NOT NULL, "
                 + "fecha_inicio TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
                 + "fecha_fin TIMESTAMP"
                 + ");";
