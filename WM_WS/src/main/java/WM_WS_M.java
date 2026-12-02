@@ -148,7 +148,7 @@ public class WM_WS_M {
 
         try {
             reconectar();
-
+            conectarYRegistrar();
             // Una vez recibida la confirmación de WM_Central esperaremos a que nos acepte la conexion por parte de WM_WS_E
 
             // Creamos una conexion con WM_WS_E
@@ -246,6 +246,119 @@ public class WM_WS_M {
         }
     }
 
+    
+    private SSLContext crearSSLContext() throws Exception {
+
+        char[] password = "passwordCertificados".toCharArray();
+
+        // Cargar certificado del Monitor
+        KeyStore keyStore = KeyStore.getInstance("PKCS12");
+
+        try (FileInputStream fis =
+                new FileInputStream("monitor.p12")) {
+
+            keyStore.load(fis, password);
+        }
+
+        KeyManagerFactory kmf =
+            KeyManagerFactory.getInstance(
+                KeyManagerFactory.getDefaultAlgorithm()
+            );
+
+        kmf.init(keyStore, password);
+
+        // Cargar CA de confianza del Registry
+        KeyStore trustStore = KeyStore.getInstance("PKCS12");
+
+        try (FileInputStream fis =
+                new FileInputStream("monitor-truststore.p12")) {
+
+            trustStore.load(fis, password);
+        }
+
+        TrustManagerFactory tmf =
+            TrustManagerFactory.getInstance(
+                TrustManagerFactory.getDefaultAlgorithm()
+            );
+
+        tmf.init(trustStore);
+
+        // Crear contexto TLS
+        SSLContext sslContext = SSLContext.getInstance("TLS");
+
+        sslContext.init(
+            kmf.getKeyManagers(),
+            tmf.getTrustManagers(),
+            null
+        );
+
+        return sslContext;
+    }
+    
+    
+
+private String registrarEnWMRegistry() {
+
+    try {
+
+        SSLContext sslContext = crearSSLContext();
+
+        HttpClient client = HttpClient.newBuilder()
+            .sslContext(sslContext)
+            .connectTimeout(
+                java.time.Duration.ofSeconds(5)
+            )
+            .build();
+
+        // Datos que queremos registrar
+        String json = String.format(
+            "{\"idEstacion\":\"%s\",\"ubicacion\":\"%s\"}",
+            idEstacion, ubicacion
+        );
+
+        HttpRequest request = HttpRequest.newBuilder()
+            .uri(URI.create(
+                "https://localhost:8443/api/registry/alta"
+            ))
+            .header("Content-Type", "application/json")
+            .timeout(java.time.Duration.ofSeconds(10))
+            .POST(HttpRequest.BodyPublishers.ofString(json))
+            .build();
+
+        HttpResponse<String> response = client.send(
+            request,
+            HttpResponse.BodyHandlers.ofString()
+        );
+
+        if (response.statusCode() != 200 &&
+            response.statusCode() != 201) {
+
+            System.err.println(
+                "Registro rechazado: " + response.body()
+            );
+
+            return null;
+        }
+
+        System.out.println(
+            "Respuesta de WM_Registry: " + response.body()
+        );
+
+        return response.body();
+
+    } catch (Exception e) {
+
+        System.err.println(
+            "Error conectando con WM_Registry: "
+            + e.getMessage()
+        );
+
+        return null;
+    }
+}
+
+    
+    
     // monitor de la estación: se registra en Central y hace de intermediario con el engine
     public static void main(String[] args) {
         WM_WS_M monitor = new WM_WS_M();
@@ -279,7 +392,6 @@ public class WM_WS_M {
                 System.out.println("Falta la ubicación de la estación.");
                 System.exit(-1);
             }
-
             monitor.registrarEstacion(ip_wm_central, puerto_wm_central, idEstacion, ubicacion, puerto_WM_WS_E);
 
         } catch (Exception e) {
