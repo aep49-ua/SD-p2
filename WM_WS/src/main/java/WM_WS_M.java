@@ -1,5 +1,16 @@
 import java.io.*;
 import java.net.*;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.*;
+import java.security.KeyStore;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManagerFactory;
 
 
 public class WM_WS_M {
@@ -13,6 +24,12 @@ public class WM_WS_M {
 
     // para avisar de la avería a Central una sola vez hasta que se resuelva
     private boolean averiaReportada = false;
+
+    // ---- WM_Registry (API REST sobre HTTPS con autenticación mutua) ----
+    private static final String PASSWORD_CERT = "passwordCertificados";
+    private String registryUrl = "https://localhost:8443";   // 6º argumento opcional
+    private volatile String credencial = null;               // la usará WM_Central en la autenticación
+    private HttpClient httpClient = null;
 
     /*
      * Lee datos del socket utilizando DataInputStream.
@@ -148,7 +165,6 @@ public class WM_WS_M {
 
         try {
             reconectar();
-            conectarYRegistrar();
             // Una vez recibida la confirmación de WM_Central esperaremos a que nos acepte la conexion por parte de WM_WS_E
 
             // Creamos una conexion con WM_WS_E
@@ -246,127 +262,191 @@ public class WM_WS_M {
         }
     }
 
-    
+
+    // =====================================================================
+    //                  COMUNICACIÓN CON WM_REGISTRY (REST + mTLS)
+    // =====================================================================
+
+    // Contexto TLS: certificado propio de la estación (monitor-<ID>.p12) y CA/certificado del Registry en el que se confía
     private SSLContext crearSSLContext() throws Exception {
+        char[] password = PASSWORD_CERT.toCharArray();
 
-        char[] password = "passwordCertificados".toCharArray();
-
-        // Cargar certificado del Monitor
         KeyStore keyStore = KeyStore.getInstance("PKCS12");
-
-        try (FileInputStream fis =
-                new FileInputStream("monitor.p12")) {
-
+        try (FileInputStream fis = new FileInputStream("monitor-" + idEstacion + ".p12")) {
             keyStore.load(fis, password);
         }
-
-        KeyManagerFactory kmf =
-            KeyManagerFactory.getInstance(
-                KeyManagerFactory.getDefaultAlgorithm()
-            );
-
+        KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
         kmf.init(keyStore, password);
 
-        // Cargar CA de confianza del Registry
         KeyStore trustStore = KeyStore.getInstance("PKCS12");
-
-        try (FileInputStream fis =
-                new FileInputStream("monitor-truststore.p12")) {
-
+        try (FileInputStream fis = new FileInputStream("monitor-truststore.p12")) {
             trustStore.load(fis, password);
         }
-
-        TrustManagerFactory tmf =
-            TrustManagerFactory.getInstance(
-                TrustManagerFactory.getDefaultAlgorithm()
-            );
-
+        TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
         tmf.init(trustStore);
 
-        // Crear contexto TLS
         SSLContext sslContext = SSLContext.getInstance("TLS");
-
-        sslContext.init(
-            kmf.getKeyManagers(),
-            tmf.getTrustManagers(),
-            null
-        );
-
+        sslContext.init(kmf.getKeyManagers(), tmf.getTrustManagers(), null);
         return sslContext;
     }
-    
-    
 
-private String registrarEnWMRegistry() {
+    // el cliente HTTPS se crea una sola vez
+    private synchronized HttpClient cliente() throws Exception {
+        if (httpClient == null) {
+            httpClient = HttpClient.newBuilder()
+                    .sslContext(crearSSLContext())
+                    .connectTimeout(java.time.Duration.ofSeconds(5))
+                    .build();
+        }
+        return httpClient;
+    }
 
-    try {
+    private static String escapaJson(String s) {
+        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+    }
 
-        SSLContext sslContext = crearSSLContext();
+    // extrae "credencial":"..." de la respuesta JSON (sin librerías externas)
+    private static String extraerCredencial(String json) {
+        Matcher m = Pattern.compile("\"credencial\"\\s*:\\s*\"([^\"]+)\"").matcher(json);
+        return m.find() ? m.group(1) : null;
+    }
 
-        HttpClient client = HttpClient.newBuilder()
-            .sslContext(sslContext)
-            .connectTimeout(
-                java.time.Duration.ofSeconds(5)
-            )
-            .build();
+    private void guardarCredencial(String cred) {
+        this.credencial = cred;
+        try {
+            Files.writeString(Path.of("credencial-" + idEstacion + ".txt"), cred);
+        } catch (IOException e) {
+            System.err.println("No se pudo guardar la credencial en disco: " + e.getMessage());
+        }
+    }
 
-        // Datos que queremos registrar
-        String json = String.format(
-            "{\"idEstacion\":\"%s\",\"ubicacion\":\"%s\"}",
-            idEstacion, ubicacion
-        );
+    private void cargarCredencial() {
+        try {
+            Path p = Path.of("credencial-" + idEstacion + ".txt");
+            if (Files.exists(p)) {
+                credencial = Files.readString(p).trim();
+                System.out.println("Credencial cargada desde disco.");
+            }
+        } catch (IOException e) {
+            System.err.println("No se pudo leer la credencial: " + e.getMessage());
+        }
+    }
 
-        HttpRequest request = HttpRequest.newBuilder()
-            .uri(URI.create(
-                "https://localhost:8443/api/registry/alta"
-            ))
-            .header("Content-Type", "application/json")
-            .timeout(java.time.Duration.ofSeconds(10))
-            .POST(HttpRequest.BodyPublishers.ofString(json))
-            .build();
-
-        HttpResponse<String> response = client.send(
-            request,
-            HttpResponse.BodyHandlers.ofString()
-        );
-
-        if (response.statusCode() != 200 &&
-            response.statusCode() != 201) {
-
-            System.err.println(
-                "Registro rechazado: " + response.body()
-            );
-
+    // llamada genérica al Registry; devuelve la respuesta o null si falla la conexión
+    private HttpResponse<String> llamarRegistry(String metodo, String ruta, String json) {
+        try {
+            HttpRequest.Builder b = HttpRequest.newBuilder()
+                    .uri(URI.create(registryUrl + ruta))
+                    .timeout(java.time.Duration.ofSeconds(10));
+            switch (metodo) {
+                case "POST" -> b.header("Content-Type", "application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString(json));
+                case "PUT" -> b.PUT(HttpRequest.BodyPublishers.noBody());
+                case "DELETE" -> b.DELETE();
+                default -> b.GET();
+            }
+            return cliente().send(b.build(), HttpResponse.BodyHandlers.ofString());
+        } catch (Exception e) {
+            System.err.println("Error conectando con WM_Registry: " + e.getMessage());
             return null;
         }
-
-        System.out.println(
-            "Respuesta de WM_Registry: " + response.body()
-        );
-
-        return response.body();
-
-    } catch (Exception e) {
-
-        System.err.println(
-            "Error conectando con WM_Registry: "
-            + e.getMessage()
-        );
-
-        return null;
     }
-}
 
-    
-    
+    // ALTA: POST /api/registry/alta
+    private boolean registrarEnWMRegistry() {
+        String json = String.format("{\"idEstacion\":\"%s\",\"ubicacion\":\"%s\"}",
+                escapaJson(idEstacion), escapaJson(ubicacion));
+        HttpResponse<String> r = llamarRegistry("POST", "/api/registry/alta", json);
+        if (r == null) return false;
+
+        if (r.statusCode() != 200 && r.statusCode() != 201) {
+            System.err.println("Registro rechazado (" + r.statusCode() + "): " + r.body());
+            return false;
+        }
+        String cred = extraerCredencial(r.body());
+        if (cred == null) {
+            System.err.println("Respuesta de WM_Registry sin credencial: " + r.body());
+            return false;
+        }
+        guardarCredencial(cred);
+        System.out.println("Estación " + idEstacion + " registrada en WM_Registry. Credencial recibida y guardada.");
+        return true;
+    }
+
+    // RENOVAR: PUT /api/registry/renovar/{id}  (revoca la anterior y entrega una nueva)
+    private boolean renovarCredencial() {
+        HttpResponse<String> r = llamarRegistry("PUT", "/api/registry/renovar/" + idEstacion, null);
+        if (r == null) return false;
+        if (r.statusCode() != 200) {
+            System.err.println("Renovación rechazada (" + r.statusCode() + "): " + r.body());
+            return false;
+        }
+        String cred = extraerCredencial(r.body());
+        if (cred == null) return false;
+        guardarCredencial(cred);
+        System.out.println("Credencial renovada y guardada.");
+        return true;
+    }
+
+    // BAJA: DELETE /api/registry/baja/{id}
+    private boolean darDeBajaEnWMRegistry() {
+        HttpResponse<String> r = llamarRegistry("DELETE", "/api/registry/baja/" + idEstacion, null);
+        if (r == null) return false;
+        if (r.statusCode() != 200) {
+            System.err.println("Baja rechazada (" + r.statusCode() + "): " + r.body());
+            return false;
+        }
+        credencial = null;
+        try { Files.deleteIfExists(Path.of("credencial-" + idEstacion + ".txt")); } catch (IOException ignored) { }
+        System.out.println("Estación " + idEstacion + " dada de baja en WM_Registry.");
+        return true;
+    }
+
+    // CONSULTA: GET /api/registry/estacion/{id}
+    private void consultarEnWMRegistry() {
+        HttpResponse<String> r = llamarRegistry("GET", "/api/registry/estacion/" + idEstacion, null);
+        if (r != null) {
+            System.out.println("WM_Registry (" + r.statusCode() + "): " + r.body());
+        }
+    }
+
+    // menú interactivo (hilo aparte para no bloquear el bucle de monitorización)
+    private void menu() {
+        BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
+        for (;;) {
+            System.out.println("\n--- MENÚ MONITOR [" + idEstacion + "] ---");
+            System.out.println("1. Registrarse en WM_Registry (alta)");
+            System.out.println("2. Renovar credencial");
+            System.out.println("3. Darse de baja en WM_Registry");
+            System.out.println("4. Consultar estado en WM_Registry");
+            System.out.println("5. Ver credencial actual");
+            System.out.print("Opción: ");
+            try {
+                String op = in.readLine();
+                if (op == null) return;   // stdin cerrado (p. ej. Docker sin -it)
+                switch (op.trim()) {
+                    case "1" -> registrarEnWMRegistry();
+                    case "2" -> renovarCredencial();
+                    case "3" -> darDeBajaEnWMRegistry();
+                    case "4" -> consultarEnWMRegistry();
+                    case "5" -> System.out.println(credencial == null ? "Sin credencial." : "Credencial: " + credencial);
+                    default -> System.out.println("Opción no válida.");
+                }
+            } catch (IOException e) {
+                return;
+            }
+        }
+    }
+
+
     // monitor de la estación: se registra en Central y hace de intermediario con el engine
     public static void main(String[] args) {
         WM_WS_M monitor = new WM_WS_M();
         BufferedReader br = new BufferedReader(new InputStreamReader(System.in));
 
-        // hacen falta el puerto del engine, la ip y el puerto de Central y el id de la estación; la ubicación es opcional
+        // hacen falta el puerto del engine, la ip y el puerto de Central y el id de la estación; la ubicación y la URL del Registry son opcionales
         if (args.length < 4) {
-            System.out.println("Uso: java WM_WS_M <puerto_WM_WS_E> <ip_WM_Central> <puerto_WM_Central> <id_ws> [ubicacion]");
+            System.out.println("Uso: java WM_WS_M <puerto_WM_WS_E> <ip_WM_Central> <puerto_WM_Central> <id_ws> [ubicacion] [url_registry]");
             System.exit(-1);
         }
 
@@ -392,6 +472,19 @@ private String registrarEnWMRegistry() {
                 System.out.println("Falta la ubicación de la estación.");
                 System.exit(-1);
             }
+            if (args.length >= 6) {
+                monitor.registryUrl = args[5];
+            }
+
+            // datos necesarios para el menú del Registry
+            monitor.idEstacion = idEstacion;
+            monitor.ubicacion = ubicacion;
+            monitor.cargarCredencial();
+
+            Thread hiloMenu = new Thread(monitor::menu, "menu-registry");
+            hiloMenu.setDaemon(true);
+            hiloMenu.start();
+
             monitor.registrarEstacion(ip_wm_central, puerto_wm_central, idEstacion, ubicacion, puerto_WM_WS_E);
 
         } catch (Exception e) {
