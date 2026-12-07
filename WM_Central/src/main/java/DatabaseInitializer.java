@@ -28,7 +28,12 @@ public class DatabaseInitializer {
                 + "volumen_acumulado_litros REAL DEFAULT 0.0, "
                 + "id_operario_actual TEXT, "
                 + "fuera_servicio INTEGER DEFAULT 0, "
-                + "ultima_conexion TIMESTAMP DEFAULT CURRENT_TIMESTAMP"
+                + "ultima_conexion TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
+                // --- Release 2: datos que rellena WM_Registry (alta/baja/credencial de la estación) ---
+                + "huella_certificado TEXT, "
+                + "credencial_hash TEXT, "
+                + "registrada INTEGER DEFAULT 0, "
+                + "fecha_registro TEXT"
                 + ");";
 
         String sqlOperarios = "CREATE TABLE IF NOT EXISTS operarios ("
@@ -76,10 +81,19 @@ public class DatabaseInitializer {
             stmt.execute(sqlOperarios);
             stmt.execute(sqlHistoricoRiegos);
 
-            try {
-                // por si la BD es de una versión anterior sin la columna fuera_servicio; si ya existe da error y se ignora
-                stmt.execute("ALTER TABLE estaciones ADD COLUMN fuera_servicio INTEGER DEFAULT 0;");
-            } catch (SQLException yaExiste) {
+            // por si la BD es de una versión anterior sin estas columnas; si ya existen da error y se ignora
+            String[] columnasNuevas = {
+                    "fuera_servicio INTEGER DEFAULT 0",
+                    "huella_certificado TEXT",
+                    "credencial_hash TEXT",
+                    "registrada INTEGER DEFAULT 0",
+                    "fecha_registro TEXT"
+            };
+            for (String columna : columnasNuevas) {
+                try {
+                    stmt.execute("ALTER TABLE estaciones ADD COLUMN " + columna + ";");
+                } catch (SQLException yaExiste) {
+                }
             }
 
             stmt.execute(insertOperarios);
