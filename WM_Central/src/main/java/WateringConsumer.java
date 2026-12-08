@@ -26,8 +26,8 @@ public class WateringConsumer implements Runnable {
         props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
 
         this.consumer = new KafkaConsumer<>(props);
-        // escucha las peticiones de riego de los operarios y la telemetría de las estaciones
-        this.consumer.subscribe(Arrays.asList("water-requests-topic", "wm-telemetria"));
+        // escucha las peticiones de riego de los operarios, la telemetría de las estaciones y las alertas climáticas de API_Central
+        this.consumer.subscribe(Arrays.asList("water-requests-topic", "wm-telemetria", "wm-alertas"));
     }
 
     @Override
@@ -43,13 +43,15 @@ public class WateringConsumer implements Runnable {
                     String mensaje = record.value();
 
                     try {
-                        // según el topic, es una petición de riego o telemetría de una estación
+                        // según el topic, es una petición de riego, telemetría de una estación o una alerta climática
                         if (topic.equals("water-requests-topic") && (mensaje.startsWith("ALTA_OPERARIO#") || mensaje.startsWith("ALTA_ESTACION#"))) {
                             procesarAlta(mensaje);
                         } else if (topic.equals("water-requests-topic")) {
                             procesarSolicitudRiego(mensaje, record.timestamp());
                         } else if (topic.equals("wm-telemetria")) {
                             procesarTelemetria(mensaje);
+                        } else if (topic.equals("wm-alertas")) {
+                            procesarAlertaClima(mensaje);
                         }
                     } catch (Exception e) {
                         System.err.println("[CONSUMER ERROR] Mensaje descartado (" + mensaje + "): " + e);
@@ -75,6 +77,20 @@ public class WateringConsumer implements Runnable {
         String[] r = WM_Central.ejecutarAlta(tipo, partes[2], partes[3]);
         // la respuesta va dirigida al operario que la pidió
         producer.notificarOperario(solicitante, partes[2].trim(), r[0], r[1]);
+    }
+
+    // alertas climáticas que publica API_Central; tramas: ALERTA_CLIMA#WS-01#HELADA#-1.5 y ALERTA_CLIMA_FIN#WS-01
+    private void procesarAlertaClima(String mensaje) {
+        System.out.println("\n[Central - Alerta climática recibida]: " + mensaje);
+        String[] partes = mensaje.split("#");
+
+        if (partes[0].equals("ALERTA_CLIMA") && partes.length >= 4) {
+            WM_Central.ejecutarAlertaClima(partes[1].trim(), partes[2].trim(), partes[3].trim(), true);
+        } else if (partes[0].equals("ALERTA_CLIMA_FIN") && partes.length >= 2) {
+            WM_Central.ejecutarAlertaClima(partes[1].trim(), "", "", false);
+        } else {
+            System.err.println("[Central Error] Formato de alerta climática inválido: " + mensaje);
+        }
     }
 
     // valida la petición del operario y, si todo está bien, autoriza el riego
@@ -191,9 +207,15 @@ public class WateringConsumer implements Runnable {
                     String operario = EstacionDAO.finalizarRiego(idEstacion, estadoFinal, volumen, duracion);
 
                     // la estación vuelve a DISPONIBLE solo si seguía en REGANDO; si hay una fuga o un bloqueo se respeta
-                    boolean liberada = EstacionDAO.actualizarEstadoSi(idEstacion, "DISPONIBLE", "REGANDO");
+                    // si Central la bloqueó mientras regaba (alerta climática), al acabar el riego queda Fuera de Servicio
+                    boolean bloqueada = EstacionDAO.estaFueraDeServicio(idEstacion);
+                    String destino = bloqueada ? "FUERA_DE_SERVICIO" : "DISPONIBLE";
+                    boolean liberada = EstacionDAO.actualizarEstadoSi(idEstacion, destino, "REGANDO");
+                    if (liberada && bloqueada) {
+                        producer.send("wm-comandos", "BLOCK#" + idEstacion);
+                    }
                     System.out.println("[Central] Estación " + idEstacion + (liberada
-                            ? " liberada. Estado en BD: DISPONIBLE." : " finaliza el riego (estado sin cambios)."));
+                            ? " liberada. Estado en BD: " + destino + "." : " finaliza el riego (estado sin cambios)."));
                     EventosCentral.add(idEstacion + " -> riego finalizado (" + volumenTotal + " L, " + duracionTotal
                             + " s, " + motivoFin + ")");
 

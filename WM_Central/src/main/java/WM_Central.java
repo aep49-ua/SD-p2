@@ -1,11 +1,17 @@
 import java.net.*;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Scanner;
+import java.util.Set;
 
 public class WM_Central {
 
 	// productor de Kafka compartido, lo usan el panel, los hilos de cada estación y la consola
 	public static WateringProducer producer;
+
+	// estaciones bloqueadas por una alerta climática (y no por una orden manual); así, al acabar la alerta solo se reactivan esas
+	private static final Set<String> bloqueadasPorClima = Collections.synchronizedSet(new HashSet<>());
 
 	// lanza una orden (START, BLOCK o ACTIVATE) sobre una estación o sobre todas; la usan el panel web y la consola de Central
 	public static String ejecutarComando(String accion, String idWS, int duracion) {
@@ -35,6 +41,8 @@ public class WM_Central {
 				if (estado.equals("DESCONECTADA")) {
 					return idWS + " está desconectada: no se puede bloquear";
 				}
+				// una orden manual manda sobre la alerta climática
+				bloqueadasPorClima.remove(idWS);
 				// se guarda en la BD que está fuera de servicio
 				EstacionDAO.marcarFueraDeServicio(idWS, true);
 				// si tiene una fuga se deja en LEAK, que manda más que el bloqueo
@@ -47,6 +55,7 @@ public class WM_Central {
 				return idWS + " bloqueada (Fuera de Servicio)";
 
 			} else if (accion.equals("ACTIVATE")) {
+				bloqueadasPorClima.remove(idWS);
 				// con fuga y bloqueada: se quita el bloqueo pero sigue en LEAK hasta que se resuelva la avería
 				if (estado.equals("LEAK") && EstacionDAO.estaFueraDeServicio(idWS)) {
 					EstacionDAO.marcarFueraDeServicio(idWS, false);
@@ -107,6 +116,41 @@ public class WM_Central {
 		} catch (Exception e) {
 			System.err.println(e.getMessage());
 			return new String[] {"DENIED", "Error: " + e.getMessage()};
+		}
+	}
+
+	// aplica una alerta climática que llega de API_Central por Kafka: activa == true la empieza y false la termina
+	// una estación que está regando no se interrumpe: termina el riego y entonces queda Fuera de Servicio
+	public static void ejecutarAlertaClima(String idWS, String motivo, String temperatura, boolean activa) {
+		try {
+			String estado = EstacionDAO.obtenerEstado(idWS);
+
+			if (activa) {
+				// si ya estaba bloqueada a mano se deja como está, y no la reactivará el fin de la alerta
+				if (EstacionDAO.estaFueraDeServicio(idWS)) {
+					EventosCentral.add(idWS + " -> alerta climática " + motivo + ": ya estaba Fuera de Servicio");
+					return;
+				}
+				EventosCentral.add(idWS + " -> alerta climática " + motivo + " (" + temperatura + " °C)");
+				if (estado.equals("REGANDO") || estado.equals("DESCONECTADA")) {
+					// solo se anota el bloqueo: queda Fuera de Servicio al acabar el riego o al reconectarse
+					EstacionDAO.marcarFueraDeServicio(idWS, true);
+				} else {
+					ejecutarComando("BLOCK", idWS, 0);
+				}
+				bloqueadasPorClima.add(idWS);
+
+			} else if (bloqueadasPorClima.remove(idWS)) {
+				EventosCentral.add(idWS + " -> fin de la alerta climática");
+				if (estado.equals("REGANDO") || estado.equals("DESCONECTADA")) {
+					// todavía no había llegado a bloquearse: basta con quitar la marca
+					EstacionDAO.marcarFueraDeServicio(idWS, false);
+				} else {
+					ejecutarComando("ACTIVATE", idWS, 0);
+				}
+			}
+		} catch (Exception e) {
+			System.err.println(e.getMessage());
 		}
 	}
 
