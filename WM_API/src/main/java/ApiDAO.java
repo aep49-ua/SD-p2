@@ -20,10 +20,11 @@ public class ApiDAO {
         }
     }
 
-    // todas las estaciones, con el motivo de la alerta climática si tienen una activa
+    // todas las estaciones, con si están registradas en WM_Registry y el motivo de la alerta climática si tienen una activa
     public static List<Map<String, Object>> listarEstaciones() throws Exception {
         String sql = "SELECT e.id, e.ubicacion, e.estado, e.caudal_litros_min, e.volumen_acumulado_litros, " +
                      "e.id_operario_actual, e.fuera_servicio, e.ultima_conexion, " +
+                     "e.registrada, (e.credencial_hash IS NOT NULL), " +
                      "(SELECT a.motivo FROM alertas a WHERE a.id_estacion = e.id AND a.fecha_fin IS NULL) " +
                      "FROM estaciones e ORDER BY e.id";
         List<Map<String, Object>> lista = new ArrayList<>();
@@ -40,7 +41,10 @@ public class ApiDAO {
                 estacion.put("operario", rs.getString(6));
                 estacion.put("fuera_servicio", rs.getInt(7));
                 estacion.put("ultima_conexion", rs.getString(8));
-                estacion.put("alerta_clima", rs.getString(9));
+                // lo que rellena WM_Registry; de la credencial solo se dice si existe, nunca se devuelve
+                estacion.put("registrada", rs.getInt(9) == 1);
+                estacion.put("tiene_token", rs.getInt(10) == 1);
+                estacion.put("alerta_clima", rs.getString(11));
                 lista.add(estacion);
             }
         } catch (SQLException ex) {
