@@ -1,0 +1,23 @@
+#!/bin/bash
+# Regenera TODOS los certificados mTLS (Registry <-> Monitores). Nombres compatibles con WM_WS_M.java
+set -e
+PW=${PW:-passwordCertificados}     # debe coincidir con PASSWORD_CERT de WM_WS_M.java
+HOST=${HOST:-localhost}
+ESTACIONES=${ESTACIONES:-"WS-01 WS-02 WS-03 WS-04"}
+rm -f registry-keystore.p12 registry-truststore.p12 monitor-truststore.p12 monitor-WS-*.p12 *.crt
+
+keytool -genkeypair -alias registry -keyalg RSA -keysize 2048 -validity 365 \
+  -dname "CN=$HOST" -ext "SAN=dns:$HOST,dns:localhost,ip:127.0.0.1" \
+  -keystore registry-keystore.p12 -storetype PKCS12 -storepass "$PW"
+keytool -exportcert -alias registry -rfc -keystore registry-keystore.p12 -storepass "$PW" -file registry.crt
+keytool -importcert -noprompt -alias registry -file registry.crt \
+  -keystore monitor-truststore.p12 -storetype PKCS12 -storepass "$PW"
+
+for ID in $ESTACIONES; do
+  keytool -genkeypair -alias "$ID" -keyalg RSA -keysize 2048 -validity 365 -dname "CN=$ID" \
+    -keystore "monitor-$ID.p12" -storetype PKCS12 -storepass "$PW"
+  keytool -exportcert -alias "$ID" -rfc -keystore "monitor-$ID.p12" -storepass "$PW" -file "$ID.crt"
+  keytool -importcert -noprompt -alias "$ID" -file "$ID.crt" \
+    -keystore registry-truststore.p12 -storetype PKCS12 -storepass "$PW"
+done
+echo "Listo. Generados: registry-keystore.p12 registry-truststore.p12 monitor-truststore.p12 y monitor-<ID>.p12"
