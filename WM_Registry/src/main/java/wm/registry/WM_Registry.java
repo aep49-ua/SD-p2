@@ -56,6 +56,13 @@ public class WM_Registry {
         return Base64.getEncoder().encodeToString(hash);
     }
 
+    // nombre (CN=WS-xx) del certificado cliente; llamar después de obtenerHuella, que comprueba que lo hay
+    private String nombreCertificado(HttpServletRequest request) {
+        X509Certificate[] certs = (X509Certificate[]) request.getAttribute(
+                "jakarta.servlet.request.X509Certificate");
+        return certs[0].getSubjectX500Principal().getName();
+    }
+
     private String generarCredencial() {
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
@@ -68,8 +75,20 @@ public class WM_Registry {
         return Base64.getEncoder().encodeToString(hash);
     }
 
-    private void log(String evento) {
-        System.out.println("[REGISTRY " + java.time.LocalDateTime.now() + "] " + evento);
+    // se muestra por pantalla y se guarda en la misma tabla de auditoría que usa Central
+    private void log(HttpServletRequest request, String accion, String id, String descripcion) {
+        String ip = request == null ? null : request.getRemoteAddr();
+        System.out.println("[REGISTRY " + java.time.LocalDateTime.now() + "] " + accion + " id=" + id + " ip=" + ip + " " + descripcion);
+        try (Connection con = conectar(); PreparedStatement ps = con.prepareStatement(
+                "INSERT INTO auditoria (ip_origen, actor, accion, descripcion) VALUES (?, ?, ?, ?)")) {
+            ps.setString(1, ip);
+            ps.setString(2, id);
+            ps.setString(3, accion);
+            ps.setString(4, descripcion);
+            ps.executeUpdate();
+        } catch (SQLException e) {
+            System.out.println("[REGISTRY] No se pudo guardar en la auditoria: " + e.getMessage());
+        }
     }
 
     // ---------- POST /alta ----------
@@ -86,6 +105,12 @@ public class WM_Registry {
             }
 
             String huella = obtenerHuella(request);
+            // el certificado lleva los datos de la estación: solo puede darse de alta a sí misma
+            if (!("CN=" + id).equals(nombreCertificado(request))) {
+                log(request, "ALTA_FALLIDA", id, "El certificado presentado es de otra estacion");
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(Map.of("error", "El certificado no corresponde a " + id));
+            }
             String credencial = generarCredencial();
             String hash = calcularHash(credencial);
 
@@ -134,13 +159,13 @@ public class WM_Registry {
                         ps.executeUpdate();
                     }
                 } else {
-                    log("ALTA rechazada (ya existe) id=" + id + " ip=" + request.getRemoteAddr());
+                    log(request, "ALTA_FALLIDA", id, "Alta rechazada: la estacion ya existe");
                     return ResponseEntity.status(HttpStatus.CONFLICT)
                             .body(Map.of("error", "La estacion ya existe"));
                 }
             }
 
-            log("ALTA OK id=" + id + " ubicacion=" + ubicacion + " ip=" + request.getRemoteAddr());
+            log(request, "ALTA_OK", id, "Estacion " + id + " dada de alta en " + ubicacion);
             return ResponseEntity.status(HttpStatus.CREATED).body(Map.of(
                     "estado", "OK",
                     "mensaje", "Estacion registrada",
@@ -150,7 +175,7 @@ public class WM_Registry {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
                     .body(Map.of("error", "Certificado cliente no presentado"));
         } catch (SQLException e) {
-            log("Error SQLite: " + e.getMessage());
+            System.out.println("[REGISTRY] Error SQLite: " + e.getMessage());
             return ResponseEntity.internalServerError().body(Map.of("error", "Error en SQLite"));
         } catch (Exception e) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
@@ -166,19 +191,19 @@ public class WM_Registry {
             String huella = obtenerHuella(request);
 
             String sql = """
-                UPDATE estaciones SET registrada = 0, credencial_hash = NULL
+                UPDATE estaciones SET registrada = 0, credencial_hash = NULL, clave_cifrado = NULL
                 WHERE id = ? AND huella_certificado = ? AND registrada = 1
                 """;
             try (Connection con = conectar(); PreparedStatement ps = con.prepareStatement(sql)) {
                 ps.setString(1, id);
                 ps.setString(2, huella);
                 if (ps.executeUpdate() == 0) {
-                    log("BAJA denegada id=" + id + " ip=" + request.getRemoteAddr());
+                    log(request, "BAJA_FALLIDA", id, "Baja denegada");
                     return ResponseEntity.status(HttpStatus.FORBIDDEN)
                             .body(Map.of("error", "Estacion no autorizada"));
                 }
             }
-            log("BAJA OK id=" + id + " ip=" + request.getRemoteAddr());
+            log(request, "BAJA_OK", id, "Estacion " + id + " dada de baja");
             return ResponseEntity.ok(Map.of("estado", "BAJA"));
 
         } catch (Exception e) {
@@ -197,7 +222,7 @@ public class WM_Registry {
             String hash = calcularHash(credencial);
 
             String sql = """
-                UPDATE estaciones SET credencial_hash = ?
+                UPDATE estaciones SET credencial_hash = ?, fecha_registro = datetime('now')
                 WHERE id = ? AND huella_certificado = ? AND registrada = 1
                 """;
             try (Connection con = conectar(); PreparedStatement ps = con.prepareStatement(sql)) {
@@ -209,7 +234,7 @@ public class WM_Registry {
                             .body(Map.of("error", "Estacion no autorizada"));
                 }
             }
-            log("RENOVAR credencial OK id=" + id + " ip=" + request.getRemoteAddr());
+            log(request, "CREDENCIAL_RENOVADA", id, "Credencial renovada");
             return ResponseEntity.ok(Map.of("estado", "OK", "credencial", credencial));
 
         } catch (Exception e) {
@@ -254,7 +279,7 @@ public class WM_Registry {
     // estación: se valida id + credencial.
 
     @PostMapping("/autenticar")
-    public ResponseEntity<?> autenticar(@RequestBody Map<String, String> datos) {
+    public ResponseEntity<?> autenticar(@RequestBody Map<String, String> datos, HttpServletRequest request) {
         try {
             String id = datos.get("idEstacion");
             String credencial = datos.get("credencial");
@@ -267,7 +292,7 @@ public class WM_Registry {
                 ps.setString(1, id);
                 try (ResultSet rs = ps.executeQuery()) {
                     if (!rs.next()) {
-                        log("AUTENTICACION fallida (no registrada) id=" + id);
+                        log(request, "AUTENTICACION_FALLIDA", id, "Estacion no registrada");
                         return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                                 .body(Map.of("estado", "DENEGADO"));
                     }
@@ -275,13 +300,13 @@ public class WM_Registry {
                             rs.getString("credencial_hash").getBytes(StandardCharsets.UTF_8),
                             calcularHash(credencial).getBytes(StandardCharsets.UTF_8));
                     if (!valido) {
-                        log("AUTENTICACION fallida (credencial) id=" + id);
+                        log(request, "AUTENTICACION_FALLIDA", id, "Credencial incorrecta");
                         return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
                                 .body(Map.of("estado", "DENEGADO"));
                     }
                 }
             }
-            log("AUTENTICACION OK id=" + id);
+            log(request, "AUTENTICACION_OK", id, "Credencial valida");
             return ResponseEntity.ok(Map.of("estado", "AUTENTICADO"));
 
         } catch (Exception e) {
@@ -292,7 +317,13 @@ public class WM_Registry {
     // ---------- GET /estaciones ----------
 
     @GetMapping("/estaciones")
-    public ResponseEntity<?> listar() {
+    public ResponseEntity<?> listar(HttpServletRequest request) {
+        try {
+            obtenerHuella(request);
+        } catch (Exception e) {
+            log(request, "CONSULTA_FALLIDA", "EXTERNO", "Listado sin certificado cliente");
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "Certificado cliente no presentado"));
+        }
         List<Map<String, Object>> resultado = new ArrayList<>();
         String sql = "SELECT id, ubicacion, registrada, fecha_registro FROM estaciones";
 
