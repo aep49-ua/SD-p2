@@ -16,11 +16,11 @@ function datos(ruta) {
 
     if (ruta === '/salud') return { api: 'OK', bd: 'OK' };
     if (ruta === '/ws') return [
-        { id: 'WS-01', ubicacion: 'Alicante', estado: 'REGANDO', caudal, volumen, operario: 'FO-01', fuera_servicio: 0, ultima_conexion: ahora(), registrada: true, tiene_token: true, alerta_clima: null },
-        { id: 'WS-02', ubicacion: 'Elche', estado: 'DISPONIBLE', caudal: 0, volumen: 0, operario: null, fuera_servicio: 0, ultima_conexion: ahora(), registrada: true, tiene_token: true, alerta_clima: null },
-        { id: 'WS-03', ubicacion: 'Madrid', estado: 'FUERA_DE_SERVICIO', caudal: 0, volumen: 0, operario: null, fuera_servicio: 1, ultima_conexion: hace(40), registrada: true, tiene_token: true, alerta_clima: 'HELADA' },
-        { id: 'WS-04', ubicacion: 'Valencia', estado: 'LEAK', caudal: 0, volumen: 0, operario: null, fuera_servicio: 0, ultima_conexion: hace(12), registrada: true, tiene_token: true, alerta_clima: null },
-        { id: 'WS-05', ubicacion: 'Murcia', estado: 'DESCONECTADA', caudal: 0, volumen: 0, operario: null, fuera_servicio: 0, ultima_conexion: hace(900), registrada: false, tiene_token: false, alerta_clima: null }
+        { id: 'WS-01', ubicacion: 'Alicante', estado: 'REGANDO', caudal, volumen, operario: 'FO-01', fuera_servicio: 0, ultima_conexion: ahora(), registrada: true, tiene_token: true, tiene_clave: true, alerta_clima: null },
+        { id: 'WS-02', ubicacion: 'Elche', estado: 'DISPONIBLE', caudal: 0, volumen: 0, operario: null, fuera_servicio: 0, ultima_conexion: ahora(), registrada: true, tiene_token: true, tiene_clave: true, alerta_clima: null },
+        { id: 'WS-03', ubicacion: 'Madrid', estado: 'FUERA_DE_SERVICIO', caudal: 0, volumen: 0, operario: null, fuera_servicio: 1, ultima_conexion: hace(40), registrada: true, tiene_token: true, tiene_clave: true, alerta_clima: 'HELADA' },
+        { id: 'WS-04', ubicacion: 'Valencia', estado: 'LEAK', caudal: 0, volumen: 0, operario: null, fuera_servicio: 0, ultima_conexion: hace(12), registrada: true, tiene_token: true, tiene_clave: true, alerta_clima: null },
+        { id: 'WS-05', ubicacion: 'Murcia', estado: 'DESCONECTADA', caudal: 0, volumen: 0, operario: null, fuera_servicio: 0, ultima_conexion: hace(900), registrada: false, tiene_token: false, tiene_clave: false, alerta_clima: null }
     ];
     if (ruta === '/operarios') return [
         { id: 'FO-01', nombre: 'Marta', activo: 1, estacion_actual: 'WS-01' },

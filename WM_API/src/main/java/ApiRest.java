@@ -103,7 +103,25 @@ public class ApiRest {
     }
 
     // GET /eventos?limite=N: auditoría, del más reciente al más antiguo
+    // POST /eventos: WM_W anota un error propio (por ejemplo, que OpenWeather no responde) para que salga en el Front
     private static void atenderEventos(HttpExchange ex) throws Exception {
+        if (ex.getRequestMethod().equals("POST")) {
+            if (!autenticado(ex)) return;
+            JsonObject cuerpo = leerJson(ex);
+            if (cuerpo == null) return;
+            if (!cuerpo.has("accion") || !cuerpo.has("descripcion")) {
+                error(ex, 400, "Faltan la acción y la descripción del evento");
+                return;
+            }
+            String actor = cuerpo.has("actor") ? cuerpo.get("actor").getAsString() : "EXTERNO";
+            ApiDAO.registrarEvento(ipOrigen(ex), actor, cuerpo.get("accion").getAsString(), cuerpo.get("descripcion").getAsString());
+            // los avisos de WM_W también tienen que verse en Central
+            if (actor.equals("WM_W")) {
+                WM_API.producer.send("wm-alertas", "AVISO_CLIMA#" + cuerpo.get("descripcion").getAsString());
+            }
+            responder(ex, 201, mensaje("Evento registrado"));
+            return;
+        }
         if (!soloMetodo(ex, "GET")) return;
         int limite = 100;
         String query = ex.getRequestURI().getRawQuery();
@@ -126,6 +144,7 @@ public class ApiRest {
         Map<String, Object> estado = new LinkedHashMap<>();
         estado.put("api", "OK");
         estado.put("bd", ApiDAO.comprobarBD() ? "OK" : "NO_DISPONIBLE");
+        estado.put("central", ApiDAO.centralViva() ? "OK" : "NO_DISPONIBLE");
         responder(ex, 200, estado);
     }
 
