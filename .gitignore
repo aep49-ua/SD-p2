@@ -46,3 +46,14 @@ Thumbs.db
 riego_central.db
 PROMPT_*.md
 *.zip
+
+# Certificados y claves: se generan con certs/generar_certificados y NO se suben al repositorio
+certs/*.p12
+certs/*.crt
+certs/*.pem
+credencial-*.txt
+
+# clave de OpenWeather, ciudades y variables locales
+WM_W/data/
+apikey.txt
+.env
