@@ -20,11 +20,23 @@ public class ApiDAO {
         }
     }
 
+    // si Central ha dado señales en los últimos 10 s
+    public static boolean centralViva() {
+        String sql = "SELECT 1 FROM latido WHERE fecha >= datetime('now', '-10 seconds')";
+        try (Connection con = DatabaseInitializer.conectar();
+             PreparedStatement pstmt = con.prepareStatement(sql);
+             ResultSet rs = pstmt.executeQuery()) {
+            return rs.next();
+        } catch (SQLException ex) {
+            return false;
+        }
+    }
+
     // todas las estaciones, con si están registradas en WM_Registry y el motivo de la alerta climática si tienen una activa
     public static List<Map<String, Object>> listarEstaciones() throws Exception {
         String sql = "SELECT e.id, e.ubicacion, e.estado, e.caudal_litros_min, e.volumen_acumulado_litros, " +
                      "e.id_operario_actual, e.fuera_servicio, e.ultima_conexion, " +
-                     "e.registrada, (e.credencial_hash IS NOT NULL), " +
+                     "e.registrada, (e.credencial_hash IS NOT NULL), (e.clave_cifrado IS NOT NULL), " +
                      "(SELECT a.motivo FROM alertas a WHERE a.id_estacion = e.id AND a.fecha_fin IS NULL) " +
                      "FROM estaciones e ORDER BY e.id";
         List<Map<String, Object>> lista = new ArrayList<>();
@@ -44,7 +56,9 @@ public class ApiDAO {
                 // lo que rellena WM_Registry; de la credencial solo se dice si existe, nunca se devuelve
                 estacion.put("registrada", rs.getInt(9) == 1);
                 estacion.put("tiene_token", rs.getInt(10) == 1);
-                estacion.put("alerta_clima", rs.getString(11));
+                // igual con la clave de cifrado que le entrega Central al autenticarse: solo se dice si la tiene
+                estacion.put("tiene_clave", rs.getInt(11) == 1);
+                estacion.put("alerta_clima", rs.getString(12));
                 lista.add(estacion);
             }
         } catch (SQLException ex) {

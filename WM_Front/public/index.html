@@ -85,7 +85,7 @@
     <div class="tabla-scroll">
       <table>
         <thead>
-          <tr><th>ID</th><th>Ubicación</th><th>Estado</th><th>Registro</th><th>Token</th><th>Alerta clima</th><th class="num">Caudal (L/min)</th><th class="num">Volumen (L)</th><th>Operario</th><th>Última señal</th></tr>
+          <tr><th>ID</th><th>Ubicación</th><th>Estado</th><th>Registro</th><th>Token</th><th>Claves</th><th>Alerta clima</th><th class="num">Caudal (L/min)</th><th class="num">Volumen (L)</th><th>Operario</th><th>Última señal</th></tr>
         </thead>
         <tbody id="tablaWS"></tbody>
       </table>
@@ -192,6 +192,7 @@
         '<td>' + pill(e.estado, TEXTO[e.estado] || e.estado) + '</td>' +
         '<td>' + (e.registrada ? pill('SI', 'Registrada') : pill('NO', 'Sin registrar')) + '</td>' +
         '<td>' + (e.tiene_token ? pill('SI', 'Con token') : pill('NO', 'Sin token')) + '</td>' +
+        '<td>' + (e.tiene_clave ? pill('SI', 'Con claves') : pill('NO', 'Sin claves')) + '</td>' +
         '<td>' + (e.alerta_clima ? pill(e.alerta_clima, e.alerta_clima) : '—') + '</td>' +
         '<td class="num">' + (regando ? e.caudal.toFixed(1) : '—') + '</td>' +
         '<td class="num">' + (regando ? e.volumen.toFixed(1) : '—') + '</td>' +
@@ -199,7 +200,7 @@
         '<td>' + hora(e.ultima_conexion) + '</td>' +
         '</tr>';
     });
-    pintarTabla('tablaWS', filas, 10, 'No hay estaciones todavía.');
+    pintarTabla('tablaWS', filas, 11, 'No hay estaciones todavía.');
     document.getElementById('total').textContent = estaciones.length;
     ESTADOS.forEach(function (k) { document.getElementById('n-' + k).textContent = cuenta[k]; });
   }
@@ -279,7 +280,7 @@
       if (esError(e)) d.className = 'err';
       else if (e.accion === 'ALERTA_CLIMA_ON') d.className = 'aviso';
       else if (e.accion === 'ALERTA_CLIMA_OFF') d.className = 'ok';
-      d.textContent = '[' + hora(e.fecha) + '] ' + e.actor + ' · ' + e.accion + ' · ' + e.descripcion;
+      d.textContent = '[' + hora(e.fecha) + '] ' + e.actor + (e.ip_origen ? ' (' + e.ip_origen + ')' : '') + ' · ' + e.accion + ' · ' + e.descripcion;
       m.appendChild(d);
     });
     m.scrollTop = arriba;
@@ -320,6 +321,11 @@
         return;
       }
       estadoConexion(true);
+      if (d[0].central === 'NO_DISPONIBLE') {
+        var banner = document.getElementById('banner');
+        banner.textContent = 'Imposible conectar con WM_Central. Se muestra el último estado conocido.';
+        banner.style.display = 'block';
+      }
       pintarEstaciones(d[1]);
       pintarOperarios(d[2]);
       pintarRiegos(d[3]);
