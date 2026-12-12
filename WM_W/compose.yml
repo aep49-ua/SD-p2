@@ -1,0 +1,17 @@
+# WM_W (Weather Control Office), pensado para el PC1 del laboratorio junto con WM_FO
+services:
+  weather:
+    image: ${DOCKER_USER:-alejandropraats}/wm-w:latest
+    build: .
+    environment:
+      # clave gratuita de OpenWeather; también se puede poner en data/apikey.txt o con la opción 4 del menú
+      - OWM_API_KEY=${OWM_API_KEY:-}
+      # dirección de API_Central en la nube
+      - API_URL=${API_URL:?Define API_URL (http://host:8081)}
+      - API_CENTRAL_KEY=${API_KEY:-}
+    volumes:
+      - ./data:/data
+    # el menú de WM_W (ciudades de cada WS) es interactivo
+    stdin_open: true
+    tty: true
+    restart: "no"

@@ -2,7 +2,6 @@ import java.lang.Exception;
 import java.net.Socket;
 import java.io.*;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.Locale;
 import java.util.Random;
 import java.util.Scanner;
@@ -31,8 +30,12 @@ public class WM_WS_E extends Thread {
 	private static volatile boolean monitorCaido = true;
 	// para saber si Central ha contestado a la petición de riego manual
 	private static volatile boolean respuestaManual = true;
-	// clave simétrica AES-256 única de esta WS; la entrega el monitor (la obtuvo de Central al autenticarse)
-	private static volatile byte[] claveSim = null;
+	// clave de cifrado de esta estación: la entrega Central al monitor al autenticarse y el monitor se la pasa al engine
+	private static volatile String claveRecibida = null;
+	// con la tecla x se simula que la clave del engine ha cambiado y ya no coincide con la de Central
+	private static volatile boolean claveAlterada = false;
+	// última vez que se avisó de que los mensajes de Central no se entienden
+	private static volatile long ultimoAvisoCifrado = 0;
 
 	public WM_WS_E(Socket p_cliente)
 	{
@@ -114,28 +117,65 @@ public class WM_WS_E extends Thread {
 				volumen += caudal / 60.0;
 
 				System.out.printf(Locale.US, "[%s] REGANDO | caudal %.1f L/min | acumulado %.2f L | %d s%n", id, caudal, volumen, segundos);
-				enviarKafka("wm-telemetria", String.format(Locale.US, "METRICS#%s#WATERING#%.1f#%.2f#%d", id, caudal, volumen, segundos));
+				enviarCifrado("wm-telemetria", String.format(Locale.US, "METRICS#%s#WATERING#%.1f#%.2f#%d", id, caudal, volumen, segundos));
 			}
 
 			// el riego ha terminado, o se ha cortado, o se ha bloqueado: se cierra la electroválvula y se avisa a Central
 			banner("RIEGO FINALIZADO (" + motivoFin + ")");
 			System.out.println("[" + id + "] Electroválvula CERRADA. Riego finalizado (" + motivoFin + "): "
 					+ String.format(Locale.US, "%.2f", volumen) + " L en " + segundos + " s");
-			enviarKafka("wm-telemetria", String.format(Locale.US, "METRICS#%s#FINISHED#%.2f#%d#%s", id, volumen, segundos, motivoFin));
+			enviarCifrado("wm-telemetria", String.format(Locale.US, "METRICS#%s#FINISHED#%.2f#%d#%s", id, volumen, segundos, motivoFin));
 			regando = false;
 		}).start();
 	}
 
-	// envía a Kafka un mensaje cifrado con AES-256-GCM. Formato: <idWS>|<Base64(IV||cifrado||tag)>
-	// el id va en claro para que Central sepa con qué clave descifrar; además se usa como AAD
-	private static void enviarKafka(String topic, String claro) {
-		byte[] k = claveSim;
-		String id = idWS;
-		if (k == null || id == null) {
-			System.out.println("[" + id + "] Sin clave de cifrado (el monitor debe autenticarse en Central): mensaje NO enviado.");
+	// clave que se usa de verdad: la recibida, o una distinta si se está simulando un cambio de clave
+	private static String claveActual() {
+		String clave = claveRecibida;
+		return (clave != null && claveAlterada) ? Cifrado.alterar(clave) : clave;
+	}
+
+	// todo lo que la estación manda a Central por Kafka va cifrado: ENC#<estación>#<datos>
+	private static void enviarCifrado(String topic, String mensaje) {
+		String clave = claveActual();
+		if (clave == null) {
+			System.out.println("[" + idWS + "] Sin clave de cifrado: no se puede hablar con WM_Central. Autentica el monitor (WM_WS_M).");
 			return;
 		}
-		producer.send(topic, id + "|" + CryptoUtils.cifrar(k, claro, id));
+		try {
+			producer.send(topic, "ENC#" + idWS + "#" + Cifrado.cifrar(clave, mensaje));
+		} catch (Exception e) {
+			System.out.println("[" + idWS + "] No se pudo cifrar el mensaje: " + e.getMessage());
+		}
+	}
+
+	// descifra un mensaje de Central para esta estación; devuelve null si no es para ella o no se entiende
+	private static String descifrarDeCentral(String mensaje) {
+		String[] partes = mensaje.split("#", 3);
+		// las órdenes de Central van cifradas; ENC#<estación>#<datos>
+		if (partes.length < 3 || !partes[0].equals("ENC")) {
+			return null;
+		}
+		// los mensajes cifrados para otras estaciones se ignoran
+		if (!partes[1].trim().equals(idWS)) {
+			return null;
+		}
+		String clave = claveActual();
+		String claro = clave == null ? null : Cifrado.descifrar(clave, partes[2]);
+		if (claro == null) {
+			// con una clave que no coincide no se entiende nada de Central; se avisa como mucho cada 10 s
+			if (System.currentTimeMillis() - ultimoAvisoCifrado > 10000) {
+				ultimoAvisoCifrado = System.currentTimeMillis();
+				banner("INCIDENCIA DE COMUNICACION");
+				System.out.println("[" + idWS + "] Imposible comunicar con WM_Central. Mensajes no comprensibles (clave de cifrado incorrecta o revocada).");
+			}
+			return null;
+		}
+		if (ultimoAvisoCifrado != 0) {
+			ultimoAvisoCifrado = 0;
+			System.out.println("[" + idWS + "] Las claves vuelven a coincidir: comunicación con WM_Central recuperada.");
+		}
+		return claro;
 	}
 
 	// estado que se enseña por pantalla; sin monitor o con fallo cuenta como AVERIADA
@@ -165,39 +205,22 @@ public class WM_WS_E extends Thread {
 		}
 	}
 
-	// se llama con cada mensaje de Kafka. Llegan cifrados como <idWS>|<Base64>: se ignoran los de otras estaciones,
-	// se descifra y autentica con la clave propia y se descarta todo lo que no se pueda verificar
+	// se llama con cada mensaje de Kafka: órdenes de Central para esta estación y respuestas a los riegos manuales
 	private static void procesarMensajeKafka(String topic, String mensaje) {
 		String miId = idWS;
-		byte[] k = claveSim;
-		if (miId == null || mensaje == null) {
+		if (miId == null) {
 			return;
 		}
-		int i = mensaje.indexOf('|');
-		if (i < 1 || !mensaje.substring(0, i).equals(miId)) {
-			return;
+		// las respuestas a un riego manual de otros operarios (FO) van en claro; las de esta estación y sus órdenes, cifradas
+		boolean manualDeEstaciones = topic.equals("water-responses-topic") && mensaje.startsWith("ENC#");
+		if (topic.equals("wm-comandos") || manualDeEstaciones) {
+			mensaje = descifrarDeCentral(mensaje);
+			if (mensaje == null) {
+				return;
+			}
 		}
-		if (k == null) {
-			System.out.println("[" + miId + "] Mensaje recibido sin clave de cifrado: descartado.");
-			return;
-		}
-		String claro = CryptoUtils.descifrar(k, mensaje.substring(i + 1), miId);
-		if (claro == null) {
-			System.out.println("[" + miId + "] Mensaje descartado: no se pudo descifrar/autenticar (clave incorrecta o mensaje alterado).");
-			return;
-		}
-		try {
-			procesarMensajeClaro(topic, claro);
-		} catch (Exception e) {
-			System.out.println("[" + miId + "] Mensaje con formato incorrecto: " + e.getMessage());
-		}
-	}
-
-	// órdenes de Central para esta estación y respuestas a los riegos manuales (ya descifrados)
-	private static void procesarMensajeClaro(String topic, String mensaje) {
 		String[] partes = mensaje.split("#");
-		String miId = idWS;
-		if (miId == null || partes.length < 2) {
+		if (partes.length < 2) {
 			return;
 		}
 
@@ -245,6 +268,7 @@ public class WM_WS_E extends Thread {
 		System.out.println("  s             finalizar el riego en curso");
 		System.out.println("  k             simular fallo (KO) / resolverlo");
 		System.out.println("  e             ver el estado actual de la estación");
+		System.out.println("  x             simular un cambio de clave de cifrado en la estación / restablecerla");
 		System.out.println("  q             salir\n");
 
 		while (scanner.hasNextLine()) {
@@ -260,7 +284,7 @@ public class WM_WS_E extends Thread {
 					}
 					respuestaManual = false;
 					// el riego manual se pide a Central como cualquier otro, con el operario MANUAL
-					enviarKafka("water-requests-topic", "REQUEST_WATERING#" + idWS + "#MANUAL#" + segundos);
+					enviarCifrado("water-requests-topic", "REQUEST_WATERING#" + idWS + "#MANUAL#" + segundos);
 					// si en 8 s Central no contesta se avisa por pantalla
 					new Thread(() -> {
 						try {
@@ -293,11 +317,19 @@ public class WM_WS_E extends Thread {
 					System.out.println("[" + idWS + "] Fallo resuelto: el monitor recibirá OK.");
 				}
 			} else if (opcion.equals("e")) {
-				System.out.println("[" + idWS + "] Estado actual: " + estadoActual());
+				System.out.println("[" + idWS + "] Estado actual: " + estadoActual()
+						+ (claveRecibida == null ? " | sin clave de cifrado" : claveAlterada ? " | clave ALTERADA (simulación)" : " | clave de cifrado correcta"));
+			} else if (opcion.equals("x")) {
+				// cambia la clave solo en este extremo: Central y la estación dejan de entenderse hasta que vuelva a coincidir
+				claveAlterada = !claveAlterada;
+				banner(claveAlterada ? "CLAVE ALTERADA" : "CLAVE RESTABLECIDA");
+				System.out.println("[" + idWS + "] " + (claveAlterada
+						? "Clave de cifrado alterada: WM_Central no entenderá a la estación."
+						: "Clave de cifrado restablecida."));
 			} else if (opcion.equals("q")) {
 				System.exit(0);
 			} else if (!opcion.isEmpty()) {
-				System.out.println("Opción no válida. Usa r <segundos>, s, k, e o q.");
+				System.out.println("Opción no válida. Usa r <segundos>, s, k, e, x o q.");
 			}
 		}
 	}
@@ -314,6 +346,22 @@ public class WM_WS_E extends Thread {
 		Thread threadConsumer = new Thread(listener);
 		threadConsumer.setDaemon(true);
 		threadConsumer.start();
+
+		// cada 5 s un mensaje cifrado: así Central detecta una clave que no coincide aunque no se esté regando
+		Thread threadLatido = new Thread(() -> {
+			while (true) {
+				try {
+					Thread.sleep(5000);
+				} catch (InterruptedException e) {
+					return;
+				}
+				if (!monitorCaido && claveRecibida != null) {
+					enviarCifrado("wm-telemetria", "METRICS#" + idWS + "#IDLE");
+				}
+			}
+		});
+		threadLatido.setDaemon(true);
+		threadLatido.start();
 
 		Thread threadMenu = new Thread(WM_WS_E::menuEstacion);
 		threadMenu.setDaemon(true);
@@ -377,24 +425,22 @@ public class WM_WS_E extends Thread {
         				if (recibirDatos != null && recibirDatos.startsWith("ESTADO"))
         				{
         					String[] partes = recibirDatos.split("#");
+        					// el monitor pasa al engine la clave que le dio Central: ESTADO#<id>#<clave> (o - si todavía no la tiene)
+        					if (partes.length >= 3) {
+        						String nueva = partes[2].equals("-") ? null : partes[2];
+        						if (nueva != null && !nueva.equals(claveRecibida)) {
+        							System.out.println("Clave de cifrado recibida del monitor.");
+        						}
+        						// sin Central el monitor manda "-": se conserva la última para no perder la telemetría
+        						if (nueva != null) {
+        							claveRecibida = nueva;
+        						}
+        					}
         					// la primera vez el monitor dice qué estación es y se arrancan el consumidor y el menú
         					if (partes.length >= 2 && !partes[1].equals(idWS)) {
         						idWS = partes[1];
         						System.out.println("Estación asignada: " + idWS);
         						arrancarServicios();
-        					}
-
-        					// el monitor entrega la clave simétrica obtenida de Central (ESTADO#id#clave)
-        					if (partes.length >= 3) {
-        						try {
-        							byte[] nueva = Base64.getDecoder().decode(partes[2]);
-        							if (nueva.length == 32 && !Arrays.equals(nueva, claveSim)) {
-        								claveSim = nueva;
-        								System.out.println("[" + idWS + "] Clave de cifrado recibida del monitor.");
-        							}
-        						} catch (IllegalArgumentException e) {
-        							System.out.println("Clave recibida del monitor con formato inválido.");
-        						}
         					}
 
         					// el monitor ha vuelto: la estación vuelve a estar operativa
