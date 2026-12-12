@@ -78,6 +78,32 @@ public class EstacionDAO {
         }
     }
 
+    // marcas de por qué está bloqueada: "bloqueo_clima" (alerta climática) o "revocada" (claves revocadas)
+    public static void marcar(String idEstacion, String columna, boolean valor) throws Exception {
+        String sql = "UPDATE estaciones SET " + columna + " = ? WHERE id = ?";
+        try (Connection con = DatabaseInitializer.conectar();
+             PreparedStatement pstmt = con.prepareStatement(sql)) {
+            pstmt.setInt(1, valor ? 1 : 0);
+            pstmt.setString(2, idEstacion);
+            pstmt.executeUpdate();
+        } catch (SQLException ex) {
+            throw new Exception("Error BD (marcar " + columna + "): " + ex.getMessage());
+        }
+    }
+
+    public static boolean tieneMarca(String idEstacion, String columna) throws Exception {
+        String sql = "SELECT 1 FROM estaciones WHERE id = ? AND " + columna + " = 1";
+        try (Connection con = DatabaseInitializer.conectar();
+             PreparedStatement pstmt = con.prepareStatement(sql)) {
+            pstmt.setString(1, idEstacion);
+            try (ResultSet rs = pstmt.executeQuery()) {
+                return rs.next();
+            }
+        } catch (SQLException ex) {
+            throw new Exception("Error BD (tieneMarca " + columna + "): " + ex.getMessage());
+        }
+    }
+
     // da de alta un operario nuevo; devuelve false si ya existía (no se toca el existente)
     public static boolean registrarOperario(String idOperario, String nombre) throws Exception {
         String sql = "INSERT OR IGNORE INTO operarios (id, nombre, activo) VALUES (?, ?, 1)";

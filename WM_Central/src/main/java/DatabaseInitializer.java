@@ -33,7 +33,12 @@ public class DatabaseInitializer {
                 + "huella_certificado TEXT, "
                 + "credencial_hash TEXT, "
                 + "registrada INTEGER DEFAULT 0, "
-                + "fecha_registro TEXT"
+                + "fecha_registro TEXT, "
+                // --- Seguridad: clave AES de la estación; se genera al autenticarse y se borra al revocarla ---
+                + "clave_cifrado TEXT, "
+                // --- por qué está bloqueada: alerta climática o claves revocadas (en la BD para que no se pierda al reiniciar) ---
+                + "bloqueo_clima INTEGER DEFAULT 0, "
+                + "revocada INTEGER DEFAULT 0"
                 + ");";
 
         String sqlOperarios = "CREATE TABLE IF NOT EXISTS operarios ("
@@ -53,6 +58,16 @@ public class DatabaseInitializer {
                 + "estado_final TEXT CHECK(estado_final IN ('COMPLETADO', 'INTERRUMPIDO_LEAK', 'BLOQUEADO_CENTRAL')), "
                 + "FOREIGN KEY (id_estacion) REFERENCES estaciones(id), "
                 + "FOREIGN KEY (id_operario) REFERENCES operarios(id)"
+                + ");";
+
+        // registro de auditoría (la misma tabla que usa API_Central): cuándo, desde dónde, quién, qué y con qué parámetros
+        String sqlAuditoria = "CREATE TABLE IF NOT EXISTS auditoria ("
+                + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                + "fecha TIMESTAMP DEFAULT CURRENT_TIMESTAMP, "
+                + "ip_origen TEXT, "
+                + "actor TEXT, "
+                + "accion TEXT NOT NULL, "
+                + "descripcion TEXT"
                 + ");";
 
         // Carga de datos iniciales para pruebas de laboratorio
@@ -80,6 +95,9 @@ public class DatabaseInitializer {
             stmt.execute(sqlEstaciones);
             stmt.execute(sqlOperarios);
             stmt.execute(sqlHistoricoRiegos);
+            stmt.execute(sqlAuditoria);
+            // hora de la última señal de Central; la lee API_Central
+            stmt.execute("CREATE TABLE IF NOT EXISTS latido (id INTEGER PRIMARY KEY, fecha TEXT)");
 
             // por si la BD es de una versión anterior sin estas columnas; si ya existen da error y se ignora
             String[] columnasNuevas = {
@@ -87,7 +105,10 @@ public class DatabaseInitializer {
                     "huella_certificado TEXT",
                     "credencial_hash TEXT",
                     "registrada INTEGER DEFAULT 0",
-                    "fecha_registro TEXT"
+                    "fecha_registro TEXT",
+                    "clave_cifrado TEXT",
+                    "bloqueo_clima INTEGER DEFAULT 0",
+                    "revocada INTEGER DEFAULT 0"
             };
             for (String columna : columnasNuevas) {
                 try {
