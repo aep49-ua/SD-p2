@@ -2,7 +2,16 @@ services:
   monitor:
     image: alejandropraats/wm-ws-m:latest
     build: .
-    command: ["WM_WS_M", "6001", "${CENTRAL_HOST:?Define CENTRAL_HOST}", "${CENTRAL_PORT:-5000}", "${WS_ID:-WS-01}", "${WS_UBICACION:-River Park}"]
+    command: ["WM_WS_M", "6001", "${CENTRAL_HOST:?Define CENTRAL_HOST}", "${CENTRAL_PORT:-5000}", "${WS_ID:-WS-01}", "${WS_UBICACION:-River Park}", "${REGISTRY_URL:?Define REGISTRY_URL (https://host:8443)}"]
+    # el monitor lee sus certificados y guarda su credencial en el directorio actual: se monta ./certs
+    working_dir: /certs
+    environment:
+      - CERT_PASSWORD=${CERT_PASSWORD:-passwordCertificados}
+    volumes:
+      - ${CERTS_DIR:-../certs}:/certs
+    # el monitor tiene menú (alta en Registry, autenticación en Central...)
+    stdin_open: true
+    tty: true
     restart: "no"
 
   engine:
