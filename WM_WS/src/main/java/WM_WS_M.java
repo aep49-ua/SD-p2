@@ -31,6 +31,9 @@ public class WM_WS_M {
     private volatile String credencial = null;               // la usará WM_Central en la autenticación
     private HttpClient httpClient = null;
 
+    // clave simétrica (Base64, AES-256) ÚNICA de esta WS, entregada por WM_Central tras autenticarse; se pasa al Engine
+    private volatile String claveSimetricaB64 = null;
+
     /*
      * Lee datos del socket utilizando DataInputStream.
      */
@@ -59,7 +62,7 @@ public class WM_WS_M {
     }
 
     // manda una trama a Central y devuelve su respuesta; reintenta hasta 3 veces si hay NACK o llega corrupta, y devuelve null si se pierde la conexión
-    private String enviarACentral(String datos) {
+    private synchronized String enviarACentral(String datos) {
         for (int intento = 0; intento < 3; intento++) {
             escribeSocket(skMonitorCentral, ProtocoloUtils.empaquetarTrama(datos));
 
@@ -86,8 +89,8 @@ public class WM_WS_M {
         return null;
     }
 
-    // abre la conexión con Central y registra la estación; devuelve 1 si Central acepta, -1 si rechaza y 0 si no se pudo conectar
-    private int conectarYRegistrar() {
+    // abre la conexión con Central, se autentica y registra la estación; devuelve 1 si Central acepta, -1 si rechaza el registro, -2 si deniega la autenticación y 0 si no se pudo conectar
+    private synchronized int conectarYRegistrar() {
         try {
             if (skMonitorCentral != null && !skMonitorCentral.isClosed()) {
                 skMonitorCentral.close();
@@ -100,6 +103,15 @@ public class WM_WS_M {
             skMonitorCentral.connect(new InetSocketAddress(ipCentral, p_wm_central), 5000);
             skMonitorCentral.setSoTimeout(5000);
             System.out.println("Conectado con el servidor WM_Central en " + ipCentral + ":" + p_wm_central);
+
+            // 1b. Autenticación con la credencial del Registry; si Central la deniega no se continúa (-2)
+            int auth = autenticarEnCentral();
+            if (auth == 0) {
+                return 0;
+            }
+            if (auth == -1) {
+                return -2;
+            }
 
             // 2. Construir la trama con formato: REGISTRO#<ID_ESTACION>#<UBICACION>
             String tramaEnvio = "REGISTRO#" + idEstacion + "#" + ubicacion;
@@ -130,6 +142,13 @@ public class WM_WS_M {
             if (resultado == -1) {
                 System.out.println("WM_Central rechaza el registro de " + idEstacion + ". Fin.");
                 System.exit(-1);
+            }
+            if (resultado == -2) {
+                // el monitor sigue vivo para poder darse de alta (opción 1) o renovar (opción 2) desde el menú
+                System.out.println("WM_Central ha DENEGADO la autenticación de " + idEstacion
+                        + ". Use la opción 1 (alta) o 2 (renovar credencial) del menú. Reintentando en 5 segundos...");
+                Thread.sleep(5000);
+                continue;
             }
             System.out.println("Reintentando en 3 segundos...");
             Thread.sleep(3000);
@@ -193,7 +212,9 @@ public class WM_WS_M {
                     for(;;)
                     {
                         // Le mandamos un mensaje de comprobación de estado de salud
-                        String datosEnviarE = ProtocoloUtils.empaquetarTrama("ESTADO#" + idEstacion);
+                        // ESTADO#id[#claveSimetricaB64]: la clave se entrega al Engine por el socket local
+                        String clave = claveSimetricaB64;
+                        String datosEnviarE = ProtocoloUtils.empaquetarTrama("ESTADO#" + idEstacion + (clave != null ? "#" + clave : ""));
                         escribeSocket(engineCliente, datosEnviarE);
 
                         // Si no hemos recibido ningún mensaje de WM_WS_E o el mensaje de respuesta es tipo KO
@@ -262,6 +283,59 @@ public class WM_WS_M {
         }
     }
 
+
+    // =====================================================================
+    //             AUTENTICACIÓN CON WM_CENTRAL (credencial del Registry)
+    // =====================================================================
+    /*
+     * Protocolo (la credencial NUNCA viaja en claro):
+     *   Monitor -> Central : AUTH#<id>#<nonce>#<HMAC_SHA256(K, id#nonce) en Base64>      con K = SHA-256(credencial)
+     *   Central -> Monitor : STATUS#OK#<AES-GCM(K, claveSimetricaB64, aad=id) en Base64>  o  STATUS#KO#<motivo>
+     * La Central conoce K porque en la BD tiene credencial_hash = SHA-256(credencial) en hex.
+     * Si la estación no tiene credencial (no registrada) se envía "NONE": la Central la deniega y lo audita.
+     */
+    // devuelve 1 si autenticada (clave recibida), -1 si denegada y 0 si no hay conexión / respuesta
+    private synchronized int autenticarEnCentral() {
+        if (skMonitorCentral == null || skMonitorCentral.isClosed()) {
+            System.out.println("Sin conexión con WM_Central: no se puede autenticar.");
+            return 0;
+        }
+        String cred = credencial;
+        byte[] k = (cred == null) ? null : CryptoUtils.sha256(cred);
+        String nonce = CryptoUtils.nonce();
+        String prueba = (k == null) ? "NONE" : CryptoUtils.hmacB64(k, idEstacion + "#" + nonce);
+
+        String resp = enviarACentral("AUTH#" + idEstacion + "#" + nonce + "#" + prueba);
+        if (resp == null) {
+            System.out.println("Sin respuesta de WM_Central a la autenticación.");
+            return 0;
+        }
+        String[] p = resp.split("#");
+        if (k != null && p.length >= 3 && p[0].equals("STATUS") && p[1].equals("OK")) {
+            String clave = CryptoUtils.descifrar(k, p[2], idEstacion);
+            if (clave == null) {
+                System.out.println("Respuesta de autenticación no válida (no se pudo descifrar la clave).");
+                claveSimetricaB64 = null;
+                return -1;
+            }
+            claveSimetricaB64 = clave;
+            System.out.println("[" + idEstacion + "] Autenticada en WM_Central. Clave de cifrado recibida.");
+            return 1;
+        }
+        System.out.println("Autenticación DENEGADA por WM_Central: " + resp);
+        claveSimetricaB64 = null;
+        return -1;
+    }
+
+    // opción de menú: nueva autenticación para obtener nuevas claves (p. ej. tras "restaurar claves" en la Central)
+    private void reautenticar() {
+        int r = autenticarEnCentral();
+        if (r == 1) {
+            System.out.println("Nueva clave obtenida; el Engine la recibirá en el próximo ciclo (~1 s).");
+        } else if (r == -1) {
+            System.out.println("Denegada. Si la credencial está revocada, use la opción 2 (renovar) y repita esta opción.");
+        }
+    }
 
     // =====================================================================
     //                  COMUNICACIÓN CON WM_REGISTRY (REST + mTLS)
@@ -420,6 +494,7 @@ public class WM_WS_M {
             System.out.println("3. Darse de baja en WM_Registry");
             System.out.println("4. Consultar estado en WM_Registry");
             System.out.println("5. Ver credencial actual");
+            System.out.println("6. Autenticarse de nuevo en WM_Central (obtener nuevas claves)");
             System.out.print("Opción: ");
             try {
                 String op = in.readLine();
@@ -430,6 +505,7 @@ public class WM_WS_M {
                     case "3" -> darDeBajaEnWMRegistry();
                     case "4" -> consultarEnWMRegistry();
                     case "5" -> System.out.println(credencial == null ? "Sin credencial." : "Credencial: " + credencial);
+                    case "6" -> reautenticar();
                     default -> System.out.println("Opción no válida.");
                 }
             } catch (IOException e) {

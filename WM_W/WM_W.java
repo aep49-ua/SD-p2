@@ -48,8 +48,52 @@ public class WM_W {
         }
     }
 
+    /**
+     * Cliente REST hacia API_Central. Se activa con la variable CENTRAL_URL (ej. https://api-central.up.railway.app).
+     * RUTAS PROVISIONALES: acordarlas con quien hizo API_Central y ajustarlas aquí.
+     *   PUT    {CENTRAL_URL}/api/weather/{wsId}          clima actual (informativo, Dashboard)
+     *   PUT    {CENTRAL_URL}/api/weather/{wsId}/alert    alerta climática (parar la WS)
+     *   DELETE {CENTRAL_URL}/api/weather/{wsId}/alert    cancelación de la alerta (restaurar la WS)
+     * Cuerpo JSON: {"wsId","city","tempC","condition","adverse"|"reason"}. Éxito = respuesta 2xx.
+     */
+    static class RestNotifier implements CentralNotifier {
+        private final String base;
+        RestNotifier(String base) { this.base = base.endsWith("/") ? base.substring(0, base.length() - 1) : base; }
+
+        public void weather(String w, String c, double t, String cond, boolean adv) {
+            send("PUT", "/api/weather/" + enc(w), json(w, c, t, cond, "\"adverse\":" + adv));
+        }
+        public boolean alert(String w, String c, double t, String cond, String r) {
+            return send("PUT", "/api/weather/" + enc(w) + "/alert", json(w, c, t, cond, "\"reason\":\"" + r + "\""));
+        }
+        public boolean cancel(String w, String c, double t, String cond) {
+            return send("DELETE", "/api/weather/" + enc(w) + "/alert", json(w, c, t, cond, "\"cancel\":true"));
+        }
+
+        private static String esc(String s) { return s.replace("\\", "\\\\").replace("\"", "\\\""); }
+        private static String json(String w, String c, double t, String cond, String extra) {
+            return "{\"wsId\":\"" + esc(w) + "\",\"city\":\"" + esc(c) + "\",\"tempC\":"
+                    + (Double.isNaN(t) ? "null" : Double.toString(t))
+                    + ",\"condition\":\"" + esc(cond) + "\"," + extra + "}";
+        }
+        private boolean send(String method, String path, String body) {
+            try {
+                HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
+                        .timeout(Duration.ofSeconds(5))
+                        .header("Content-Type", "application/json")
+                        .method(method, HttpRequest.BodyPublishers.ofString(body)).build();
+                int code = http.send(req, BodyHandlers.ofString()).statusCode();
+                if (code / 100 == 2) return true;
+                log("API_Central respondió HTTP " + code + " a " + method + " " + path);
+            } catch (Exception e) {
+                log("No se pudo contactar con API_Central (" + method + " " + path + "): " + e.getMessage());
+            }
+            return false;
+        }
+    }
+
     // ---------- Configuración ----------
-    private static final String API_KEY = System.getenv("254115be46bb1b87e25e6946fa584ad7");
+    private static final String API_KEY = System.getenv("OWM_API_KEY");
     private static final Path CITIES_FILE = Paths.get(env("CITIES_FILE", "cities.txt"));
     private static final long PERIOD_SECONDS = 4;
     private static final double FREEZE_THRESHOLD_C = 0.0;
@@ -74,10 +118,17 @@ public class WM_W {
     // ================= MAIN =================
     public static void main(String[] args) {
         if (API_KEY == null || API_KEY.isBlank()) {
-            System.err.println("Falta la variable de entorno OWM_API_KEY");
+            System.err.println("Falta la variable de entorno OWM_API_KEY (tu API key de OpenWeather)");
             System.exit(1);
         }
-        notifier = new LogNotifier();   // <-- aquí tu implementación REST hacia API_Central
+        String centralUrl = env("CENTRAL_URL", "");
+        if (centralUrl.isEmpty()) {
+            notifier = new LogNotifier();   // sin CENTRAL_URL: solo consola
+            log("CENTRAL_URL no definida: las alertas solo se escriben en consola");
+        } else {
+            notifier = new RestNotifier(centralUrl);
+            log("Notificando a API_Central en " + centralUrl);
+        }
         loadFile();
         log("WM_W iniciado | ciudades=" + stations.size());
 
@@ -173,7 +224,7 @@ public class WM_W {
     private static synchronized void loadFile() {
         try {
             if (!Files.exists(CITIES_FILE)) {
-                Files.writeString(CITIES_FILE, "# WS_ID=Ciudad\nWS1=Alicante\nWS2=Madrid\n");
+                Files.writeString(CITIES_FILE, "# WS_ID=Ciudad\nWS-01=Alicante,ES\nWS-02=Madrid,ES\n");
             }
             Map<String, String> parsed = new ConcurrentHashMap<>();
             for (String line : Files.readAllLines(CITIES_FILE, StandardCharsets.UTF_8)) {
