@@ -2,124 +2,95 @@
 
 Práctica de Sistemas Distribuidos (curso 2026/27, Universidad de Alicante), hecha por Alejandro Prats y Arnau Escriva.
 
-Es un sistema de riego con tres programas en Java: una central, unas estaciones de riego y unos operarios de campo. Las estaciones hablan con la central por sockets, los operarios y las estaciones usan Kafka para las peticiones y los resultados, y la central guarda todo en una base de datos SQLite y lo enseña en un panel web.
+Sistema de riego distribuido. **Release 2**: a la central, las estaciones y los operarios de la primera entrega se suman una API REST, un Front web, una oficina meteorológica, un registro de estaciones y la seguridad (TLS, cifrado AES-GCM y auditoría).
 
 ## Carpetas
 
-- `WM_Central`: la central. Atiende a las estaciones por sockets (puerto 5000), consume de Kafka, guarda en SQLite y tiene el panel web en el puerto 8080.
-- `WM_WS`: la estación de riego. Se compone de `WM_WS_M` (el monitor, que habla con la central) y `WM_WS_E` (el engine, que simula la electroválvula).
-- `WM_FO`: el operario de campo, que pide riegos por consola.
-- `aws/`: lo necesario para levantar Kafka y la central en una EC2.
-- `compose.yml`: Kafka y la central compilados desde el código, para probar en local.
-- `.github/workflows/deploy.yml`: construye las cuatro imágenes y las sube a Docker Hub.
-- `prompts/`: prompts que hemos usado con IA durante el desarrollo.
+- `WM_Central`: la central. Sockets TLS para las estaciones (5000), Kafka, SQLite y panel web (8080).
+- `WM_API`: API_Central (8081). La usan el Front y WM_W.
+- `WM_Front`: web de monitorización en Node.js (3000).
+- `WM_Registry`: alta y baja de estaciones por API REST sobre HTTPS con certificado cliente (8443).
+- `WM_WS`: estación de riego: `WM_WS_M` (monitor) y `WM_WS_E` (engine).
+- `WM_FO`: operario de campo.
+- `WM_W`: oficina meteorológica (OpenWeather).
+- `certs/`: script que genera los certificados. Los certificados no se suben al repositorio.
+- `aws/`: despliegue de la parte Cloud en una EC2.
+- `compose.yml`: parte Cloud compilada desde el código, para probar en local.
+- `.github/workflows/deploy.yml`: construye las ocho imágenes y las sube a Docker Hub.
+- `prompts/`: prompts usados con IA.
 
-## Imágenes de Docker Hub
+Imágenes en Docker Hub (`alejandropraats/`): `wm-central`, `wm-api`, `wm-registry`, `wm-front`, `wm-ws-m`, `wm-ws-e`, `wm-fo` y `wm-w`.
 
-Están publicadas (públicas) y es lo que se usa para desplegar, sin compilar nada:
+## 1. Parte Cloud (AWS)
 
-- `alejandropraats/wm-central`
-- `alejandropraats/wm-ws-m` (monitor)
-- `alejandropraats/wm-ws-e` (engine)
-- `alejandropraats/wm-fo`
+1. Grupo de seguridad con entrada TCP en 22, 5000, 8080, 9092, 8443, 8081 y 3000.
+2. Instancia Ubuntu 22.04 con `aws/user-data.sh` pegado en los datos de usuario. Baja el compose, genera los certificados con la IP pública y arranca los contenedores. Mejor con IP elástica: los certificados llevan la IP.
+3. Entrar por SSH y apuntar la clave de la API (`sudo cat /opt/wm/.env`). Copiar a los PC del laboratorio `monitor-truststore.p12` y `monitor-WS-XX.p12` de `/opt/wm/certs`.
 
-Las construye el workflow cada vez que se hace push a `main`. Para que funcione hay que tener definidos los secrets `DOCKER_USERNAME` y `DOCKER_PASSWORD` (un access token de Docker Hub) en el repositorio de GitHub.
+Front: `http://<ip>:3000`. Panel de la central: `http://<ip>:8080`.
 
-## Ponerlo en marcha
-
-Cada programa va en su propia terminal y se deja abierta mientras se usa. Los comandos están en PowerShell; en Linux o Mac se escribe `export VARIABLE=valor`.
-
-### 1. Kafka y la central
-
-En AWS se levantan con el script de `aws/` (ver más abajo). Para probar todo en el mismo ordenador, desde la raíz del repositorio:
+### Probar en un solo ordenador
 
 ```
-$env:KAFKA_HOST="host.docker.internal"
-$env:DOCKER_USER="alejandropraats"
+docker run --rm -v ${PWD}/certs:/certs -w /certs -e HOST=host.docker.internal eclipse-temurin:17-jdk bash generar_certificados
+$env:KAFKA_HOST="host.docker.internal"; $env:DOCKER_USER="alejandropraats"
 docker compose -f aws/compose.aws.yml up -d
 ```
 
-El panel se abre en http://localhost:8080. La base de datos se crea sola la primera vez, no va en el repositorio.
+Si el navegador no resuelve `host.docker.internal` en el Front, usar `docker compose up -d --build` (compila desde el código).
 
-### 2. Una estación
+## 2. Estaciones (PC 2)
 
-En la carpeta `WM_WS`, con la dirección de la central y los datos de la estación (en local, `host.docker.internal`; en AWS, la IP pública):
+Los certificados van en la carpeta `certs/` de la raíz del repositorio.
 
 ```
 cd WM_WS
-$env:CENTRAL_HOST="host.docker.internal"
-$env:BROKER_HOST="host.docker.internal"
-$env:WS_ID="WS-01"
-$env:WS_UBICACION="River Park"
-docker compose up monitor
+$env:CENTRAL_HOST="<ip>"; $env:BROKER_HOST="<ip>"; $env:REGISTRY_URL="https://<ip>:8443"
+$env:WS_ID="WS-01"; $env:WS_UBICACION="River Park"
+docker compose -p ws01 run --rm --use-aliases monitor
 ```
 
-Y en otra terminal, con las mismas variables definidas, el engine, que es interactivo:
+`--use-aliases` es necesario para que el engine encuentre al monitor por su nombre.
+
+En otra terminal, con las mismas variables:
 
 ```
-docker compose run --rm engine
+docker compose -p ws01 run --rm engine
 ```
 
-En el panel la estación pasa a DISPONIBLE. El menú del engine es este:
+Para otra estación se cambian `WS_ID`, `WS_UBICACION` y el nombre del proyecto (`-p ws02`). Hay certificados de `WS-01` a `WS-20`.
 
-- `r <segundos>`: pide un riego manual (lo autoriza la central).
-- `s`: termina el riego en curso.
-- `k`: simula una avería; si se vuelve a pulsar, la resuelve.
-- `e`: enseña el estado de la estación.
-- `q`: sale.
+Menú del monitor: `1` alta en WM_Registry, `2` renovar credencial (caduca a las 24 h), `3` baja, `4` consultar, `5` ver credencial, `6` autenticarse de nuevo en la central.
 
-Para levantar otra estación a la vez se repite con otro `WS_ID` y otra ubicación, y un nombre de proyecto distinto para que no choque con la primera, por ejemplo `docker compose -p ws02 up monitor` y `docker compose -p ws02 run --rm engine`.
+Menú del engine: `r <segundos>` riego manual, `s` parar, `k` simular avería o resolverla, `e` estado, `x` alterar o restablecer la clave de cifrado, `q` salir.
 
-### 3. Un operario
+## 3. Operarios y clima (PC 1)
 
 ```
-docker run -it --rm alejandropraats/wm-fo:latest host.docker.internal 9092 FO-01
+docker run -it --rm -e FO_IP=<ip_del_PC> alejandropraats/wm-fo:latest <ip> 9092 FO-01
 ```
 
-Los argumentos son la IP del broker, el puerto (9092) y el id del operario. Los operarios que existen en la base de datos son `FO-01`, `FO-05` y `FO-12`. Una vez dentro:
-
-- `WS-01#20` pide un riego de 20 segundos en `WS-01`.
-- `lista` enseña las estaciones.
-- `salir` cierra el operario.
-
-Si se pasa un cuarto argumento con un fichero de peticiones (una por línea, `estacion#segundos`), las lanza una detrás de otra. La imagen trae uno de ejemplo en `/app/servicios.txt`.
-
-### Desde el panel y desde la consola de la central
-
-En el panel se elige una estación, se pone la duración y se pulsa Iniciar riego, Bloquear WS o Activar WS. La central también acepta por consola `START#<ws>#<segundos>`, `BLOCK#<ws>` y `ACTIVATE#<ws>` (con `TODAS` se aplica a todas las estaciones).
-
-### Ver logs y parar contenedores
-
-El nombre de cada contenedor sale con `docker ps`. Con ese nombre:
+Dentro: `WS-01#20` pide un riego, `lista` muestra las estaciones, `salir` cierra. Operarios iniciales: `FO-01`, `FO-05`, `FO-12`.
 
 ```
-docker logs -f <nombre>
-docker stop <nombre>
-docker start <nombre>
+cd WM_W
+$env:API_URL="http://<ip>:8081"; $env:API_KEY="<clave de /opt/wm/.env>"; $env:OWM_API_KEY="<clave de OpenWeather>"
+docker compose run --rm weather
 ```
 
-Para quitar todo lo de la central y Kafka: `docker compose -f aws/compose.aws.yml down`. Para quitar una estación: salir del engine y `docker compose down` en `WM_WS`.
+Menú: `1` listar, `2` añadir o cambiar la ciudad de una estación, `3` eliminar, `4` cambiar la clave de OpenWeather. La clave también se puede escribir en `WM_W/data/apikey.txt`, y las ciudades en `WM_W/data/cities.txt`; los cambios se aplican sin reiniciar.
 
-## Ejecutar sin Docker (para desarrollar)
+## Órdenes de la central
 
-Hace falta Java 17 y Maven. Kafka sí tiene que estar en marcha, y para eso basta con `docker compose up -d broker` desde la raíz. Después, cada uno en su terminal:
+Desde el panel (pide la clave de la API) o por consola: `START#<ws>#<segundos>`, `BLOCK#<ws>`, `ACTIVATE#<ws>`, `REVOCAR#<ws>`, `ALTA_OPERARIO#<FO-xx>#<nombre>`, `ALTA_ESTACION#<WS-xx>#<ubicación>`. `TODAS` aplica a todas las estaciones.
 
-```
-cd WM_Central && mvn -q package && java -cp target/app.jar WM_Central 5000 localhost 9092 8080
-cd WM_WS && mvn -q package && java -cp target/app.jar WM_WS_M 6001 localhost 5000 WS-01 "River Park"
-cd WM_WS && java -cp target/app.jar WM_WS_E localhost 9092 localhost 6001
-cd WM_FO && mvn -q package && java -cp target/app.jar WM_FO localhost 9092 FO-01
-```
+## Parámetros
 
-## Despliegue en AWS
-
-Se usa una EC2 y no un servicio gestionado porque la central necesita aceptar conexiones TCP en el 5000 (los sockets de las estaciones) además del panel HTTP.
-
-1. Subir el repositorio a GitHub y definir los secrets `DOCKER_USERNAME` y `DOCKER_PASSWORD`. El workflow publica las cuatro imágenes en Docker Hub.
-2. Crear un grupo de seguridad con entrada TCP para los puertos 22, 5000, 8080 y 9092.
-3. Lanzar una instancia Ubuntu 22.04 con ese grupo de seguridad y pegar `aws/user-data.sh` en los datos de usuario. Antes hay que cambiar dentro `DOCKER_USER` (el usuario de Docker Hub) y el usuario y el repositorio de GitHub de la ruta del compose.
-4. El script instala Docker, lee la IP pública de la instancia, la guarda como `KAFKA_HOST` (es la dirección que Kafka anuncia a los clientes) y levanta Kafka y la central con `aws/compose.aws.yml`.
-5. Pasados un par de minutos, el panel está en `http://<ip_publica>:8080`, con las cuatro estaciones en DESCONECTADA.
-6. En los ordenadores del laboratorio se arrancan las estaciones y los operarios como arriba, pero con la IP pública en `CENTRAL_HOST`, `BROKER_HOST` y en el comando del operario.
-
-Si la instancia se para y al volver a arrancar tiene otra IP pública, hay que recrearla con el mismo script, porque `KAFKA_HOST` se fija al arrancar. Al terminar hay que parar o terminar la instancia para no gastar crédito del laboratorio.
+| Variable | Módulo | Para qué |
+|---|---|---|
+| `API_KEY` | central, api | clave de las operaciones que modifican |
+| `KAFKA_HOST` | compose | dirección pública que anuncia Kafka |
+| `TOKEN_TTL_HORAS` | central | caducidad de la credencial (24) |
+| `CERT_PASSWORD` | central, registry, monitor | contraseña de los certificados |
+| `FO_IP` | fo | IP del operario para la auditoría |
+| `OWM_API_KEY`, `API_URL`, `API_CENTRAL_KEY` | w | OpenWeather y API_Central |
