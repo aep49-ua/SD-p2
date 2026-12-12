@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Scanner;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,66 +36,88 @@ public class WM_W {
         boolean alert(String wsId, String city, double tempC, String condition, String reason);
         /** Fin de la alerta: la Central debe restaurar la WS. */
         boolean cancel(String wsId, String city, double tempC, String condition);
+        /** Un error de WM_W que debe verse también en el Front. */
+        void error(String descripcion);
+        /** Aviso de que ese error ya se ha resuelto. */
+        void recuperado(String descripcion);
     }
 
-    /** Implementación provisional: solo escribe en consola. Sustitúyela por tu cliente REST. */
-    static class LogNotifier implements CentralNotifier {
-        public void weather(String w, String c, double t, String cond, boolean adv) { }
-        public boolean alert(String w, String c, double t, String cond, String r) {
-            log("[notifier] ALERTA " + r + " " + w + " " + c + " " + t + "ºC " + cond); return true;
-        }
-        public boolean cancel(String w, String c, double t, String cond) {
-            log("[notifier] CANCELACION " + w + " " + c + " " + t + "ºC " + cond); return true;
-        }
-    }
-
-    /**
-     * Cliente REST hacia API_Central. Se activa con la variable CENTRAL_URL (ej. https://api-central.up.railway.app).
-     * RUTAS PROVISIONALES: acordarlas con quien hizo API_Central y ajustarlas aquí.
-     *   PUT    {CENTRAL_URL}/api/weather/{wsId}          clima actual (informativo, Dashboard)
-     *   PUT    {CENTRAL_URL}/api/weather/{wsId}/alert    alerta climática (parar la WS)
-     *   DELETE {CENTRAL_URL}/api/weather/{wsId}/alert    cancelación de la alerta (restaurar la WS)
-     * Cuerpo JSON: {"wsId","city","tempC","condition","adverse"|"reason"}. Éxito = respuesta 2xx.
-     */
-    static class RestNotifier implements CentralNotifier {
+    /** Cliente REST de API_Central: WM_W nunca habla directamente con WM_Central. */
+    static class ApiNotifier implements CentralNotifier {
         private final String base;
-        RestNotifier(String base) { this.base = base.endsWith("/") ? base.substring(0, base.length() - 1) : base; }
+        private final String apiKey;
+        private volatile long ultimoAviso = 0;
 
-        public void weather(String w, String c, double t, String cond, boolean adv) {
-            send("PUT", "/api/weather/" + enc(w), json(w, c, t, cond, "\"adverse\":" + adv));
-        }
-        public boolean alert(String w, String c, double t, String cond, String r) {
-            return send("PUT", "/api/weather/" + enc(w) + "/alert", json(w, c, t, cond, "\"reason\":\"" + r + "\""));
-        }
-        public boolean cancel(String w, String c, double t, String cond) {
-            return send("DELETE", "/api/weather/" + enc(w) + "/alert", json(w, c, t, cond, "\"cancel\":true"));
+        ApiNotifier(String base, String apiKey) {
+            this.base = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
+            this.apiKey = apiKey;
         }
 
-        private static String esc(String s) { return s.replace("\\", "\\\\").replace("\"", "\\\""); }
-        private static String json(String w, String c, double t, String cond, String extra) {
-            return "{\"wsId\":\"" + esc(w) + "\",\"city\":\"" + esc(c) + "\",\"tempC\":"
-                    + (Double.isNaN(t) ? "null" : Double.toString(t))
-                    + ",\"condition\":\"" + esc(cond) + "\"," + extra + "}";
+        /** PUT /clima/{ws}: lo que mide WM_W cada 4 s, para el Dashboard. */
+        public void weather(String wsId, String city, double tempC, String condition, boolean adverse) {
+            String json = String.format(Locale.US, "{\"ciudad\":\"%s\",\"temperatura\":%.1f,\"descripcion\":\"%s\",\"lluvia\":%b}",
+                    esc(city), tempC, esc(condition),
+                    condition.equals("Rain") || condition.equals("Drizzle") || condition.equals("Thunderstorm"));
+            llamar("PUT", "/clima/" + enc(wsId), json);
         }
-        private boolean send(String method, String path, String body) {
+
+        /** PUT /alertas/{ws}: API_Central avisa a Kafka y la Central para la WS. La API solo admite HELADA o LLUVIA. */
+        public boolean alert(String wsId, String city, double tempC, String condition, String reason) {
+            String motivo = reason.contains("HELADA") ? "HELADA" : "LLUVIA";
+            String json = String.format(Locale.US, "{\"motivo\":\"%s\",\"temperatura\":%.1f}", motivo, tempC);
+            int codigo = llamar("PUT", "/alertas/" + enc(wsId), json);
+            return codigo == 200;
+        }
+
+        /** DELETE /alertas/{ws}: fin de la alerta. Un 404 quiere decir que la API ya no tiene alerta abierta, y vale igual. */
+        public boolean cancel(String wsId, String city, double tempC, String condition) {
+            int codigo = llamar("DELETE", "/alertas/" + enc(wsId), null);
+            return codigo == 200 || codigo == 404;
+        }
+
+        /** POST /eventos: un error de WM_W (por ejemplo OpenWeather caído) para que salga en el Front. */
+        public void error(String descripcion) {
+            evento("ERROR_CLIMA", descripcion);
+        }
+
+        public void recuperado(String descripcion) {
+            evento("CLIMA_RECUPERADO", descripcion);
+        }
+
+        private void evento(String accion, String descripcion) {
+            llamar("POST", "/eventos", String.format("{\"actor\":\"WM_W\",\"accion\":\"%s\",\"descripcion\":\"%s\"}", accion, esc(descripcion)));
+        }
+
+        /** Devuelve el código HTTP, o -1 si API_Central no responde (se avisa por consola como mucho cada 10 s). */
+        private int llamar(String metodo, String ruta, String json) {
             try {
-                HttpRequest req = HttpRequest.newBuilder(URI.create(base + path))
-                        .timeout(Duration.ofSeconds(5))
-                        .header("Content-Type", "application/json")
-                        .method(method, HttpRequest.BodyPublishers.ofString(body)).build();
-                int code = http.send(req, BodyHandlers.ofString()).statusCode();
-                if (code / 100 == 2) return true;
-                log("API_Central respondió HTTP " + code + " a " + method + " " + path);
+                HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(base + ruta)).timeout(Duration.ofSeconds(5));
+                if (!apiKey.isEmpty()) b.header("X-API-Key", apiKey);
+                if (json != null) b.header("Content-Type", "application/json");
+                switch (metodo) {
+                    case "PUT": b.PUT(HttpRequest.BodyPublishers.ofString(json)); break;
+                    case "POST": b.POST(HttpRequest.BodyPublishers.ofString(json)); break;
+                    default: b.DELETE();
+                }
+                HttpResponse<String> resp = http.send(b.build(), BodyHandlers.ofString());
+                if (resp.statusCode() >= 400 && resp.statusCode() != 404) {
+                    log("API_Central rechazó " + metodo + " " + ruta + " (" + resp.statusCode() + "): " + resp.body());
+                }
+                return resp.statusCode();
             } catch (Exception e) {
-                log("No se pudo contactar con API_Central (" + method + " " + path + "): " + e.getMessage());
+                if (System.currentTimeMillis() - ultimoAviso > 10000) {
+                    ultimoAviso = System.currentTimeMillis();
+                    log("Imposible conectar con API_Central (" + base + "): " + e.getMessage());
+                }
+                return -1;
             }
-            return false;
         }
     }
 
     // ---------- Configuración ----------
-    private static final String API_KEY = System.getenv("OWM_API_KEY");
     private static final Path CITIES_FILE = Paths.get(env("CITIES_FILE", "cities.txt"));
+    // la clave de OpenWeather puede estar en este fichero (lo escribe la opción 4 del menú) o en OWM_API_KEY
+    private static final Path KEY_FILE = Paths.get(env("OWM_KEY_FILE", CITIES_FILE.resolveSibling("apikey.txt").toString()));
     private static final long PERIOD_SECONDS = 4;
     private static final double FREEZE_THRESHOLD_C = 0.0;
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
@@ -102,9 +125,11 @@ public class WM_W {
     // ---------- Estado ----------
     private static class Station {
         volatile String city;
-        volatile boolean alertActive = false;
+        // null = todavía no se sabe qué tiene guardado API_Central (WM_W recién arrancado)
+        volatile Boolean alertActive = null;
         volatile double lastTemp = Double.NaN;
         volatile String lastCondition = "-";
+        volatile boolean climaCaido = false;
         Station(String city) { this.city = city; }
     }
 
@@ -117,18 +142,10 @@ public class WM_W {
 
     // ================= MAIN =================
     public static void main(String[] args) {
-        if (API_KEY == null || API_KEY.isBlank()) {
-            System.err.println("Falta la variable de entorno OWM_API_KEY (tu API key de OpenWeather)");
-            System.exit(1);
+        if (apiKey().isEmpty()) {
+            System.err.println("Falta la clave de OpenWeather: use la opción 4 del menú, escríbala en " + KEY_FILE + " o defina OWM_API_KEY");
         }
-        String centralUrl = env("CENTRAL_URL", "");
-        if (centralUrl.isEmpty()) {
-            notifier = new LogNotifier();   // sin CENTRAL_URL: solo consola
-            log("CENTRAL_URL no definida: las alertas solo se escriben en consola");
-        } else {
-            notifier = new RestNotifier(centralUrl);
-            log("Notificando a API_Central en " + centralUrl);
-        }
+        notifier = new ApiNotifier(env("API_URL", "http://localhost:8081"), env("API_CENTRAL_KEY", ""));
         loadFile();
         log("WM_W iniciado | ciudades=" + stations.size());
 
@@ -155,7 +172,16 @@ public class WM_W {
             String city = st.city;
             try {
                 String json = fetchWeather(city);
-                if (json == null) continue;
+                if (json == null) {
+                    avisarClimaCaido(wsId, st);
+                    continue;
+                }
+                if (st.climaCaido) {
+                    st.climaCaido = false;
+                    String msg = "Conexión con OpenWeather recuperada para " + wsId + " (" + city + ").";
+                    log(msg);
+                    notifier.recuperado(msg);
+                }
 
                 double temp = parseTemp(json);
                 String cond = parseCondition(json);
@@ -168,7 +194,7 @@ public class WM_W {
                 st.lastCondition = cond;
                 notifier.weather(wsId, city, temp, cond, bad);
 
-                if (bad && !st.alertActive) {
+                if (bad && !Boolean.TRUE.equals(st.alertActive)) {
                     String reason = freezing && raining ? "HELADA+LLUVIA" : freezing ? "HELADA" : "LLUVIA";
                     if (notifier.alert(wsId, city, temp, cond, reason)) {
                         st.alertActive = true;
@@ -176,25 +202,39 @@ public class WM_W {
                     } else {
                         log("Central rechazó/no recibió ALERTA de " + wsId + "; se reintentará");
                     }
-                } else if (!bad && st.alertActive) {
+                } else if (!bad && !Boolean.FALSE.equals(st.alertActive)) {
                     if (notifier.cancel(wsId, city, temp, cond)) {
+                        if (Boolean.TRUE.equals(st.alertActive)) {
+                            log("CANCELACION alerta " + wsId + " (" + city + ", " + temp + "ºC, " + cond + ")");
+                        }
                         st.alertActive = false;
-                        log("CANCELACION alerta " + wsId + " (" + city + ", " + temp + "ºC, " + cond + ")");
                     } else {
                         log("Central rechazó/no recibió CANCELACION de " + wsId + "; se reintentará");
                     }
                 }
+            } catch (IOException ex) {
+                // sin conexión con OpenWeather
+                avisarClimaCaido(wsId, st);
             } catch (Exception ex) {
                 log("Error procesando " + wsId + " (" + city + "): " + ex.getMessage());
             }
         }
     }
 
+    /** Avisa una sola vez, hasta que vuelva el clima, de que no se puede consultar OpenWeather. */
+    private static void avisarClimaCaido(String wsId, Station st) {
+        if (st.climaCaido) return;
+        st.climaCaido = true;
+        String msg = "Imposible acceder al clima de " + wsId + " (" + st.city + "). Conexión con OpenWeather no disponible.";
+        log(msg);
+        notifier.error(msg);
+    }
+
     // ================= OPENWEATHER (API REST) =================
     /** Devuelve el JSON o null si hubo error (ya logueado). units=metric -> temp en ºC. */
     private static String fetchWeather(String city) throws IOException, InterruptedException {
         String url = "https://api.openweathermap.org/data/2.5/weather?q=" + enc(city)
-                + "&units=metric&appid=" + enc(API_KEY);
+                + "&units=metric&appid=" + enc(apiKey());
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofSeconds(5)).GET().build();
         HttpResponse<String> resp = http.send(req, BodyHandlers.ofString());
@@ -203,6 +243,19 @@ public class WM_W {
                 + (resp.statusCode() == 404 ? " (ciudad no encontrada)" : "")
                 + (resp.statusCode() == 401 ? " (API key inválida o aún no activada)" : ""));
         return null;
+    }
+
+    // se lee en cada consulta, así un cambio de clave no necesita reiniciar
+    private static String apiKey() {
+        try {
+            if (Files.exists(KEY_FILE)) {
+                String k = Files.readString(KEY_FILE).trim();
+                if (!k.isEmpty()) return k;
+            }
+        } catch (IOException e) {
+            log("No se pudo leer " + KEY_FILE + ": " + e.getMessage());
+        }
+        return env("OWM_API_KEY", "").trim();
     }
 
     private static final Pattern TEMP = Pattern.compile("\"temp\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)");
@@ -224,7 +277,7 @@ public class WM_W {
     private static synchronized void loadFile() {
         try {
             if (!Files.exists(CITIES_FILE)) {
-                Files.writeString(CITIES_FILE, "# WS_ID=Ciudad\nWS-01=Alicante,ES\nWS-02=Madrid,ES\n");
+                Files.writeString(CITIES_FILE, "# WS_ID=Ciudad\nWS-01=Alicante\nWS-02=Madrid\n");
             }
             Map<String, String> parsed = new ConcurrentHashMap<>();
             for (String line : Files.readAllLines(CITIES_FILE, StandardCharsets.UTF_8)) {
@@ -279,7 +332,7 @@ public class WM_W {
     /** Si la WS tenía alerta activa, se cancela para que no quede bloqueada en la Central. */
     private static void removeStation(String id) {
         Station st = stations.remove(id);
-        if (st != null && st.alertActive) {
+        if (st != null && !Boolean.FALSE.equals(st.alertActive)) {
             notifier.cancel(id, st.city, st.lastTemp, st.lastCondition);
         }
         log("Ciudad eliminada: " + id);
@@ -293,6 +346,7 @@ public class WM_W {
             System.out.println("1) Listar estaciones / clima actual");
             System.out.println("2) Añadir o cambiar ciudad de una WS");
             System.out.println("3) Eliminar WS");
+            System.out.println("4) Cambiar la clave de OpenWeather");
             System.out.println("0) Salir");
             System.out.print("> ");
             if (!sc.hasNextLine()) return;
@@ -302,7 +356,7 @@ public class WM_W {
                     stations.forEach((id, st) -> System.out.printf("%-8s %-20s %6s ºC  %-12s %s%n",
                             id, st.city,
                             Double.isNaN(st.lastTemp) ? "-" : String.format("%.1f", st.lastTemp),
-                            st.lastCondition, st.alertActive ? "[ALERTA]" : "[OK]"));
+                            st.lastCondition, Boolean.TRUE.equals(st.alertActive) ? "[ALERTA]" : "[OK]"));
                     break;
                 case "2": {
                     System.out.print("ID de la WS: ");
@@ -323,6 +377,18 @@ public class WM_W {
                     else System.out.println("No existe.");
                     break;
                 }
+                case "4": {
+                    System.out.print("Nueva clave de OpenWeather: ");
+                    String clave = sc.nextLine().trim();
+                    if (clave.isEmpty()) { System.out.println("Datos vacíos."); break; }
+                    try {
+                        Files.writeString(KEY_FILE, clave);
+                        log("Clave de OpenWeather guardada (efectiva en el próximo ciclo)");
+                    } catch (IOException e) {
+                        log("No se pudo guardar la clave: " + e.getMessage());
+                    }
+                    break;
+                }
                 case "0": return;
                 default: System.out.println("Opción no válida.");
             }
@@ -340,4 +406,6 @@ public class WM_W {
     }
 
     private static String enc(String s) { return URLEncoder.encode(s, StandardCharsets.UTF_8); }
+
+    private static String esc(String s) { return s.replace("\\", "\\\\").replace("\"", "\\\""); }
 }
