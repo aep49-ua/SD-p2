@@ -1,89 +1,45 @@
-1. Oye, tengo que leer tramas con formato <STX><DATA><ETX><LRC> desde un socket en Java y no tengo claro con qué clase leerlas. ¿Me explicas la diferencia entre InputStream.read(), BufferedReader y DataInputStream y cuándo uso cada una? No me des el método hecho, que quiero montarlo yo, solo lo que necesito saber para hacerlo.
-
-2. Voy a usar AWS Academy por primera vez. Explícame paso a paso cómo inicio sesión, abro el Learner Lab con Start Lab y sé que ya está listo para entrar a la consola (lo del indicador en verde). Y qué pasa con lo que tengo creado cuando se acaba el tiempo del lab: ¿se pierde o se queda parado?
-
-3. Quiero que Central atienda a varios monitores a la vez. ¿Cómo funciona ServerSocket.accept() metido en un bucle? ¿Y qué opciones tengo para llevar cada conexión (un hilo por conexión, ExecutorService con pool fijo, pool cacheado...)? Dime pros y contras de cada una, pero sin código.
-
-4. ¿Qué hace exactamente Socket.setSoTimeout() y qué excepción salta cuando se pasa el tiempo? Y dame pistas para distinguir en el catch un timeout de que el cliente se haya ido de verdad (read() devolviendo -1, SocketException, EOFException...).
-
-5. ¿Cómo me conecto a mi instancia EC2 una vez creada? Explícame las opciones (EC2 Instance Connect desde el navegador, SSH con el .pem de vockey, Session Manager) y cuándo usaría cada una. Estoy en Windows, así que dime qué cambia con PowerShell o Git Bash, y por qué me puede salir el error de "UNPROTECTED PRIVATE KEY FILE" con la clave y qué comprueba SSH ahí.
-
-6. El monitor tiene que reintentar conectarse a Central cada 3 segundos sin cerrarse. ¿Cómo monto el bucle y las excepciones para que quede bien? Y dime qué tengo que cerrar en cada intento fallido para no dejarme sockets abiertos por ahí.
-
-7. Explícame cómo funciona KafkaConsumer.poll(Duration) y por qué se mete en un bucle. ¿Qué pasa si tardo mucho en procesar los mensajes y no llamo a poll a tiempo (max.poll.interval.ms)? ¿Cómo lo evito sin liarme con hilos por todos lados?
-
-8. Una vez dentro de la instancia, ¿cómo compruebo que Docker está instalado, que el user data ha terminado y que los contenedores de Kafka y Central están levantados? Explícame para qué sirven docker ps, docker ps -a, docker logs -f, docker compose ps y los logs de cloud-init, y cómo sé por los logs que Central ha arrancado bien y que Kafka está listo para recibir conexiones.
-
-9. ¿Cómo se configura un KafkaProducer en Java? Dime qué propiedades son obligatorias (bootstrap.servers, serializadores) y qué cambia con acks y retries. Y el send() es asíncrono, ¿no? ¿Qué devuelve y cómo me entero si ha fallado? Explícame la diferencia entre get() sobre el Future y pasarle un Callback, y cuándo usaría cada uno en Central.
-
-10. Quiero que el hilo consumidor de Central se pare limpio cuando cierro el programa. ¿Para qué sirve wakeup() y cómo va con WakeupException? Y por qué no vale con un boolean volatile, que es lo que se me había ocurrido a mí.
-
-11. Un contenedor me sale en estado "Exited" o reiniciándose en bucle. Dame una lista ordenada de qué miro y en qué orden (logs, código de salida, variables de entorno, puertos ocupados, memoria de la t3.small) para encontrar la causa. Quiero el método, no la solución directa.
-
-12. ConsumerRecord tiene un timestamp(). ¿En qué unidades me lo devuelve y cómo lo comparo con la hora actual para descartar peticiones de más de 10 segundos? ¿Qué problemas me pueden salir si los relojes de las máquinas no van a la par? Pistas, no el código.
-
-13. Cada vez que paro y arranco la instancia me cambia la IP pública y hay que recrearla, porque KAFKA_HOST se fija al arrancar. Explícame qué es una IP elástica, cómo se reserva y se asocia a la instancia, y qué pasa si la reservo y no la tengo asociada (cobro, límites del Learner Lab). ¿Me ahorra recrear la instancia? Y si la uso, ¿qué sitios tengo que cambiar (KAFKA_HOST, CENTRAL_HOST, BROKER_HOST en los equipos del laboratorio)? Ayúdame a hacer la lista.
-
-14. Mi engine tiene que hacer tres cosas a la vez: publicar telemetría cada segundo mientras riega, escuchar los comandos de Kafka y leer el menú por teclado. ¿Qué hilos necesito y qué debería compartir entre ellos? Ayúdame a plantear la estructura, pero sin escribirme el código.
-
-15. Tengo un mapa de estaciones compartido entre varios hilos. ¿Cuándo uso synchronized, ReentrantLock o ConcurrentHashMap? No me queda claro por qué ConcurrentHashMap no me salva si hago "compruebo y luego actúo" en dos pasos; ponme un ejemplo conceptual de cómo fallaría. Y para una bandera "regando", ¿me basta volatile o necesito AtomicBoolean?
-
-16. Quiero una comprobación de punta a punta para ver que todo va en AWS. Desde fuera de la instancia, ¿cómo veo que los puertos 5000, 8080 y 9092 están abiertos de verdad? Explícame qué hacen nc -vz, telnet o Test-NetConnection, y cómo interpreto "refused" frente a "timed out". Y si no llego al panel en http://IP:8080, dime en qué orden compruebo las cosas (instancia en running, IP correcta, security group, firewall, puerto publicado por el contenedor, curl dentro de la propia instancia) y qué descarta cada paso.
-
-17. El engine simula el riego con Thread.sleep() dentro de un bucle. Cuando llega un BLOCK, ¿cómo lo corto bien? Explícame interrupt(), InterruptedException y por qué no es buena idea dejar el catch vacío.
-
-18. Quiero un hilo vigilante que cada segundo mire si algún riego lleva más de 8 segundos sin noticias de su estación. ¿Qué estructura de datos usarías para guardar el instante del último mensaje de cada estación de forma segura entre hilos? Dame ideas y compromisos, no código.
-
-19. Mis estaciones en el laboratorio se conectan a Central pero Kafka da error de conexión o se queda colgado. Me suena que es por lo que Kafka "anuncia" a los clientes (advertised listeners / KAFKA_HOST). Explícame cómo lo compruebo desde un cliente y qué señales en los logs me dicen que el problema es ese y no el security group.
-
-20. Explícame JDBC en Java: DriverManager.getConnection, PreparedStatement, ResultSet y cómo se cierran los recursos. ¿Y por qué tengo que usar PreparedStatement con parámetros en vez de pegar el id de la estación dentro del SQL?
-
-21. ¿Es mejor compartir una sola Connection de SQLite entre todos los hilos o abrir una por operación? Quiero entender los riesgos de cada una en mi caso, que tengo varios HiloWM y el consumidor de Kafka escribiendo a la vez.
-
-22. Explícame cómo funciona el crédito del Learner Lab y qué hay que hacer al terminar las pruebas para no gastarlo: parar vs terminar la instancia, qué pasa con los discos, y si la IP elástica sigue consumiendo cuando la instancia está parada.
-
-23. Cuéntame cómo funciona INSERT ... ON CONFLICT(id) DO UPDATE en SQLite y para qué sirve el excluded. Ponme un ejemplo con otra tabla distinta a la mía para que yo lo adapte al registro de estaciones.
-
-24. Para cerrar un riego tengo que guardar una fila en historico_riegos y poner la estación en DISPONIBLE. Explícame las transacciones en JDBC (setAutoCommit, commit, rollback) y cuándo tiene sentido juntar esas dos operaciones. ¿Qué pasa si falla la segunda?
-
-25. Mi engine es interactivo y con docker compose up no puedo usar el menú. Explícame por qué hay que usar docker compose run --rm y qué significan stdin_open y tty (-i y -t). ¿Qué pasa si no los pongo?
-
-26. El panel lo hago con com.sun.net.httpserver.HttpServer. Explícame createContext, HttpHandler y HttpExchange, y cómo se manda una respuesta bien (cabeceras, sendResponseHeaders con su longitud, cerrar el OutputStream). Sin darme el handler completo.
-
-27. Para mirar la base de datos de Central dentro del contenedor sin tocar nada, ¿cómo uso docker exec? Explícame cómo abrir una shell dentro, cómo ejecutar sqlite3 contra el fichero y cómo copiar el .db a mi PC con docker cp. ¿Qué precauciones tengo para no estropear la base mientras Central escribe?
-
-28. ¿Qué hace el maven-shade-plugin y qué es eso del ManifestResourceTransformer? Y si ejecuto con java -cp app.jar <clase> en vez de java -jar, ¿sigo necesitando el Main-Class? ¿Cuándo sí?
-
-29. En Docker, ¿qué diferencia hay entre ENTRYPOINT y CMD? El operario se lanza con "docker run ... wm-fo <IP> 9092 FO-01" y quiero entender cómo llegan esos argumentos al programa según cómo esté escrito el Dockerfile, y qué pintan las formas exec y shell.
-
-30. Mi SQLite vive en un fichero dentro del contenedor de Central. ¿Qué pasa con los datos si recreo el contenedor? Explícame la diferencia entre un volumen con nombre y un bind mount, y cuál me conviene.
-
-31. Quiero actualizar la imagen de Central en AWS después de un cambio de código. Explícame el ciclo completo: construir la imagen, subirla a Docker Hub, y en la instancia hacer pull y recrear el contenedor. ¿Qué papel tiene la etiqueta latest y por qué a veces el pull no trae lo nuevo?
-
-32. Probando la caída de Central usé docker stop y docker start. Explícame qué diferencia hay entre docker stop, docker kill y docker pause, cuál simula mejor una caída real y qué señales recibe el proceso Java en cada caso. Así sé qué estoy probando de verdad.
-
-33. Arnau mantiene el workflow de GitHub Actions, pero yo quiero saber qué hace cada cosa. Explícame las piezas de un workflow (on, jobs, steps, uses, run, secrets), cómo se cachea Maven y qué hace docker/build-push-action. Dime qué se decide en cada parte, sin dármelo hecho.
-
-34. Somos dos en el repo y yo trabajo en mi rama Alejandro y luego la fusiono en develop. ¿Qué flujo de ramas me recomiendas y qué convenciones de nombres de ramas y de commits son razonables? Explícame también la diferencia entre git merge y git rebase y por qué es peligroso rebasar una rama que ya ha subido mi compañero. Ponme un ejemplo con commits y flechas.
-
-35. No quiero subir la base de datos al repo. Si se me cuela el riego_central.db en un commit, ¿cómo lo dejo de seguir sin borrarlo de mi disco (git rm --cached)? ¿Y si lo quiero quitar también del historial? Dime los riesgos de cada opción y qué debería llevar un .gitignore en un proyecto Maven.
-
-36. He hecho un commit con un cambio que no tocaba. ¿Qué hacen git commit --amend, git restore, git reset --soft, --mixed y --hard? Dime qué parte toca cada uno (directorio de trabajo, índice, HEAD) para elegir bien y no perder trabajo. Estoy en Windows con Git Bash, por si cambia algo.
-
-37. Mi EstacionDAO se está llenando de cosas: estados, volumen, histórico, riegos abandonados. Explícame bien el patrón DAO, qué le toca y qué no, y dame criterios para saber si debería separar parte de esa lógica en otra clase. No me lo refactorices, que me gusta respetar lo que ya tengo.
-
-38. La tabla de estados depende de si el monitor y el engine están vivos, más el FUERA_DE_SERVICIO del panel. ¿Cómo modelo una máquina de estados en Java (enum con transiciones, switch, mapa de transiciones) para no llenar todo de if anidados? ¿Cómo decido qué transiciones no son válidas?
-
-39. Si llega dos veces un AVERIA#WS-01, al operario solo se le debe avisar una vez. Explícame qué es la idempotencia en mensajería y qué estrategias hay para que repetir un mensaje no repita sus efectos. Quiero entender las opciones antes de elegir una.
-
-40. Quiero hacer tests con JUnit 5 de calcularLRC y de la validación de tramas. ¿Qué casos límite debería probar (datos vacíos, caracteres no ASCII, ETX dentro de DATA, LRC corrupto)? Y explícame qué es un test parametrizado y cuándo meterlo. No me escribas los tests.
-
-41. Quiero depurar sin escribir código: ¿cómo mando una trama a mano al puerto 5000 con nc o telnet respetando STX, ETX y LRC? ¿Y cómo leo un topic con kafka-console-consumer, incluso con un grupo concreto? Dame los comandos y qué hace cada opción.
-
-42. Explícame las garantías at-most-once, at-least-once y exactly-once en Kafka. ¿Cuál tiene de verdad mi flujo de riego con auto-commit y con commit manual? Dame un escenario de fallo para cada caso y yo razono qué pasaría con una petición de riego.
-
-43. Quiero prepararme para defender la práctica siendo honesto con el uso de la IA. ¿Qué preguntas suele hacer un profesor para comprobar que entiendes tu propio código? ¿Y cómo me preparo para explicar una clase, por ejemplo HiloWM, línea por línea?
-
-44. ¿Qué pros y contras tiene que solo Central acceda a la base de datos? Explícame lo de cuello de botella y punto único de fallo aplicado a mi arquitectura, y qué alternativas habría (réplicas, base de datos por servicio) para poder comentarlas en la defensa aunque no las hayamos hecho.
-
-45. Quiero una guía de comprobación para el día de la defensa en AWS: qué debo tener listo antes (lab iniciado, instancia en marcha, IP anotada, imágenes públicas en Docker Hub, estaciones y operarios preparados), en qué orden arranco todo y qué compruebo en cada paso. Hazme preguntas para que yo construya la checklist, no me la des hecha.
+Oye, en la release 2 tengo que montar una API REST en Java y no tengo claro qué elegir: HttpServer del JDK, Javalin o Spring Boot. ¿Me explicas qué me da cada uno y qué me cuesta? No me des el proyecto hecho, solo lo que necesito para decidir.
+Explícame cómo se diseña bien una API REST: nombres de rutas, cuándo uso GET, POST, PUT y DELETE, y qué código de estado devuelvo en cada caso (200, 201, 400, 401, 403, 404, 409, 503). Ponme ejemplos con un recurso distinto al mío.
+¿Qué diferencia hay entre PUT y POST de verdad? Tengo un alta de estación y una renovación de credencial y no sé cuál va con cuál. Explícame lo de la idempotencia.
+¿Cómo leo el cuerpo de una petición y devuelvo JSON con el HttpServer del JDK? Explícame el flujo de HttpExchange y qué cabeceras no me puedo olvidar, sin escribirme el handler.
+Explícame qué es HTTPS por dentro a nivel práctico: handshake TLS, certificado del servidor y por qué el cliente se fía. Quiero entenderlo antes de tocar código.
+No me aclaro con keystore y truststore. ¿Qué guarda cada uno, quién necesita cuál y qué es PKCS12? Ponme un esquema de quién tiene qué en un cliente y un servidor.
+¿Cómo genero certificados autofirmados con keytool? Explícame qué hace cada opción (-genkeypair, -exportcert, -importcert, -ext SAN) para que yo escriba mi propio script.
+Me sale un error diciendo que el nombre del certificado no coincide con la IP. Explícame qué es el SAN, por qué no basta con el CN y cómo compruebo qué lleva mi certificado.
+¿Qué es la autenticación mutua (mTLS)? ¿Cómo hago que mi servidor exija certificado de cliente y cómo saco en el servidor quién se ha conectado? Pistas, no la configuración entera.
+Cada estación tiene su certificado. ¿Cómo evito que una estación con un certificado válido se haga pasar por otra? Dame ideas para comprobarlo, sin código.
+Quiero probar mi API con certificado de cliente desde fuera del programa. ¿Cómo lo hago con curl y con Postman? Explícame qué hace cada opción y qué respuesta esperar sin certificado.
+La Central tiene que dar una credencial que caduque. Explícame las opciones (token aleatorio guardado en BD, JWT, sesión) con sus pros y contras para mi caso.
+¿Por qué no debo guardar las credenciales en claro? Explícame la diferencia entre cifrar y hacer hash, qué es la sal y cuándo me hace falta bcrypt y cuándo vale SHA-256.
+Tengo que cifrar los mensajes con clave simétrica y justificar el algoritmo. Compárame AES en modo ECB, CBC y GCM y dime qué problema tiene cada uno. La decisión la tomo yo.
+¿Qué es el IV o nonce en AES-GCM, por qué no se puede repetir con la misma clave y cómo lo envío junto al mensaje? Sin darme la clase de cifrado.
+¿Cómo reparto una clave distinta a cada estación sin ponerla en el código? Explícame qué pasos seguiría la estación desde que arranca hasta que puede mandar mensajes cifrados.
+Con los mensajes cifrados en Kafka, ¿cómo sabe la Central qué clave usar para descifrar cada uno? Dame opciones y qué información quedaría a la vista.
+¿Qué pasa en mi código si la clave no coincide o alguien cambia un byte del mensaje? Explícame qué excepciones salen en Java y cómo convertirlas en un aviso útil sin que se caiga el hilo consumidor.
+Quiero revocar las claves de una estación desde el panel. ¿Qué tiene que ocurrir en la Central, en la estación y en la base de datos? Ayúdame a dibujar la secuencia.
+¿Cómo pongo TLS en un socket normal de Java? Explícame SSLContext, SSLServerSocket y qué cambia respecto a lo que ya tenía en la primera release, sin reescribírmelo.
+Me piden un registro de auditoría. ¿Qué datos mínimos debe llevar cada evento, qué no debería guardar nunca y cómo lo hago sin llenar el código de repeticiones?
+¿Cómo saco la IP de origen de una petición HTTP y de un socket? ¿Y qué hago con los mensajes de Kafka, que no me dicen de qué máquina vienen?
+Tengo que consultar OpenWeather cada pocos segundos. Explícame cómo es la petición, dónde va la API key, qué límites tiene la cuenta gratuita y cómo leo la temperatura y la lluvia del JSON.
+La API key no puede ir en el código y tengo que poder cambiarla sin reiniciar. ¿Qué opciones tengo (variable de entorno, fichero, menú) y cuál manda si hay varias?
+Si OpenWeather no responde o la clave es mala, ¿cómo hago que mi módulo de clima no se cuelgue y avise una sola vez, no cada 4 segundos? Dame la idea, sin código.
+Cuando hay alerta de clima con un riego en marcha, ¿cómo modelo que el riego termine y después la estación quede fuera de servicio? Explícame cómo no perder ese motivo si reinicio.
+Quiero un front web sencillo que consulte mi API. ¿Qué me aporta Node.js aquí y qué diferencia hay entre refrescar por polling, WebSockets y Server-Sent Events?
+El navegador me bloquea la petición por CORS. Explícame qué es, por qué pasa y qué cabeceras intervienen, para que yo lo arregle sin abrirlo todo a lo loco.
+¿Cómo sé desde el front que la Central está caída si el front solo habla con la API? Dame ideas tipo latido o marca de tiempo y sus pegas.
+La Central, la API y el Registry usan el mismo fichero SQLite. ¿Qué problemas de concurrencia puedo tener y qué hacen busy_timeout y el modo WAL?
+He añadido columnas nuevas y la base de datos antigua no las tiene. ¿Cómo hago una migración sencilla con SQLite sin borrar los datos?
+Explícame cómo crear una imagen Docker para un módulo Spring Boot con compilación en varias etapas y por qué la imagen final queda más pequeña. No me des el Dockerfile hecho.
+Tengo que montar certificados y la base de datos en los contenedores. Explícame volúmenes y bind mounts, el solo lectura, y qué no debería ir nunca dentro de una imagen.
+¿Cómo paso claves y direcciones a docker compose sin escribirlas en el compose.yml? Explícame el .env, la sintaxis ${VAR:?mensaje} y qué debe ir al .gitignore.
+Quiero que la instancia EC2 se configure sola al arrancar. ¿Qué es el user data, cuándo se ejecuta, dónde miro sus logs y cómo saco la IP pública desde dentro?
+Quiero un script de despliegue que copie ficheros por scp, ejecute cosas por ssh y compruebe que todo ha arrancado. ¿Cómo manejo los errores en Bash y en PowerShell? Explícame las diferencias.
+Me da error un .sh que he editado en Windows. Explícame lo de CRLF y LF, cómo lo detecto y cómo evito que Git me lo vuelva a cambiar.
+¿Qué puertos tengo que abrir en el grupo de seguridad para la release 2 y cuáles no debería exponer? Hazme preguntas para que yo saque la lista.
+Quiero probar la resiliencia: caída del Registry, de la API, del clima, de Kafka y de la Central. Ayúdame a plantear para cada una qué debería seguir funcionando, sin decirme los resultados.
+Mi GitHub Actions construye varias imágenes. ¿Qué hace strategy.matrix, cómo uso los secretos de Docker Hub y cómo evito publicar desde una rama que no toca?
+He subido una API key al repositorio sin querer. Explícame por qué borrarla en un commit nuevo no basta, qué debo hacer primero y qué riesgos tiene reescribir el historial.
+Vamos dos en el repo y tengo un conflicto en un fichero que mi compañero ha movido de carpeta. Explícame cómo lee Git un renombrado, qué significan modify/delete y rename/delete y cómo lo resuelvo sin perder trabajo.
+Ayúdame a estructurar la memoria de la release 2: qué apartados lleva, qué captura demuestra cada requisito de seguridad y qué no debo enseñar en una captura. No me la redactes.
+Para la defensa, hazme preguntas como las haría un profesor sobre certificados, tokens, cifrado y auditoría, de una en una, y corrígeme lo que conteste mal.
+Quiero saber qué puntos débiles tiene mi sistema aunque cumpla el enunciado (tráfico sin cifrar, claves en la BD, certificados autofirmados). Explícame cada riesgo y cómo se mitigaría en un sistema real, para poder comentarlo en la defensa.
