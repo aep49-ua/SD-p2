@@ -10,6 +10,8 @@ WORKDIR /app
 COPY --from=build /app/target/app.jar app.jar
 RUN mkdir -p /data
 ENV DB_PATH=/data/riego_central.db
+# certificado TLS de Central: se monta en /certs (lo genera certs/generar_certificados)
+ENV CENTRAL_KEYSTORE=/certs/central-keystore.p12
 ENV LANG=C.UTF-8
 ENV JAVA_TOOL_OPTIONS="-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8"
 EXPOSE 5000 8080

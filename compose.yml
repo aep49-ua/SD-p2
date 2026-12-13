@@ -31,5 +31,46 @@ services:
       - "8080:8080"
     environment:
       - KAFKA_HOST=broker:29092
+      - API_KEY=${API_KEY:-}
+    volumes:
+      - central-data:/data
+      - ./certs:/certs:ro
     depends_on:
       - broker
+
+  # WM_Registry: API REST sobre HTTPS con autenticación mutua; comparte la BD con Central
+  registry:
+    build: ./WM_Registry
+    container_name: wm_registry
+    ports:
+      - "8443:8443"
+    volumes:
+      - central-data:/data
+      - ./certs:/certs:ro
+
+  # API_Central: la usan el Front y WM_W
+  api:
+    build: ./WM_API
+    container_name: wm_api
+    ports:
+      - "8081:8081"
+    environment:
+      - API_KEY=${API_KEY:-}
+    volumes:
+      - central-data:/data
+    depends_on:
+      - broker
+
+  # Front web (http://localhost:3000); API_URL es la dirección de la API vista desde el navegador
+  front:
+    build: ./WM_Front
+    container_name: wm_front
+    ports:
+      - "3000:3000"
+    environment:
+      - API_URL=http://localhost:8081
+    depends_on:
+      - api
+
+volumes:
+  central-data:

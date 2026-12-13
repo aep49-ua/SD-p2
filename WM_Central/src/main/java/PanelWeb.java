@@ -50,6 +50,13 @@ public class PanelWeb {
                 responder(ex, 405, "text/plain; charset=utf-8", "Usa POST");
                 return;
             }
+            // con API_KEY definida las órdenes piden la clave, igual que API_Central
+            String claveApi = System.getenv("API_KEY");
+            if (claveApi != null && !claveApi.isEmpty() && !claveApi.equals(ex.getRequestHeaders().getFirst("X-API-Key"))) {
+                EventosCentral.auditar(ex.getRemoteAddress().getAddress().getHostAddress(), "EXTERNO", "PANEL_AUTH_FALLIDA", "Orden sin la clave correcta");
+                responder(ex, 401, "text/plain; charset=utf-8", "Clave incorrecta. Vuelve a pulsar el botón para escribirla");
+                return;
+            }
             Map<String, String> p = parametros(ex.getRequestURI().getRawQuery());
             String accion = p.getOrDefault("accion", "").toUpperCase();
             String ws = p.getOrDefault("ws", "").trim();
@@ -63,6 +70,11 @@ public class PanelWeb {
             // para regar hace falta una estación y una duración mayor que 0
             if (ws.isEmpty() || (accion.equals("START") && dur <= 0)) {
                 responder(ex, 400, "text/plain; charset=utf-8", "Selecciona una estación (y una duración > 0 para regar)");
+                return;
+            }
+            // REVOCAR restaura las claves de una estación; el resto de órdenes son las de siempre
+            if (accion.equals("REVOCAR")) {
+                responder(ex, 200, "text/plain; charset=utf-8", WM_Central.ejecutarRevocar(ws));
                 return;
             }
             responder(ex, 200, "text/plain; charset=utf-8", WM_Central.ejecutarComando(accion, ws, dur));

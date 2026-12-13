@@ -31,11 +31,47 @@ services:
     depends_on:
       - broker
     command: ["5000", "broker", "29092", "8080"]
+    environment:
+      - API_KEY=${API_KEY:-}
     ports:
       - 5000:5000
       - 8080:8080
     volumes:
       - central-data:/data
+      - ./certs:/certs:ro
+    restart: unless-stopped
+
+  registry:
+    image: ${DOCKER_USER:?Define DOCKER_USER}/wm-registry:latest
+    ports:
+      - 8443:8443
+    volumes:
+      - central-data:/data
+      - ./certs:/certs:ro
+    restart: unless-stopped
+
+  api:
+    image: ${DOCKER_USER:?Define DOCKER_USER}/wm-api:latest
+    depends_on:
+      - broker
+    command: ["8081", "broker", "29092"]
+    environment:
+      - API_KEY=${API_KEY:-}
+    ports:
+      - 8081:8081
+    volumes:
+      - central-data:/data
+    restart: unless-stopped
+
+  front:
+    image: ${DOCKER_USER:?Define DOCKER_USER}/wm-front:latest
+    depends_on:
+      - api
+    environment:
+      # dirección de la API vista desde el navegador: la IP o el nombre público de la instancia
+      - API_URL=http://${KAFKA_HOST:?Define KAFKA_HOST}:8081
+    ports:
+      - 3000:3000
     restart: unless-stopped
 
 volumes:

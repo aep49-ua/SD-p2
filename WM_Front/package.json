@@ -1,0 +1,9 @@
+{
+  "name": "wm-front",
+  "version": "1.0.0",
+  "description": "Front de WaterManagement: página de monitorización que consulta API_Central",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  }
+}
