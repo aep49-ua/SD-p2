@@ -1,0 +1,3 @@
+# en Linux estos ficheros tienen que llegar con fin de línea LF
+*.sh text eol=lf
+certs/generar_certificados text eol=lf

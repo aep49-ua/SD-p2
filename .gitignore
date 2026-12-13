@@ -57,3 +57,7 @@ credencial-*.txt
 WM_W/data/
 apikey.txt
 .env
+
+# datos del despliegue (claves) y clave SSH de AWS
+despliegue.env
+*.pem
