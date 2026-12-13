@@ -48,7 +48,7 @@ public class WM_FO {
 
         // el grupo es fijo por operario (fo-<id>): si se cierra y se vuelve a abrir, Kafka le entrega lo que no había leído
         ListenerKafka consumer = new ListenerKafka(bootstrapServers,
-        		Arrays.asList("water-responses-topic", "wm-telemetria", "wm-estaciones"), WM_FO::procesarMensaje, "fo-" + id_operador);
+        		Arrays.asList("water-responses-topic", "wm-telemetria-fo", "wm-estaciones"), WM_FO::procesarMensaje, "fo-" + id_operador);
 
 
         // Crear un hilo para inicializar el consumidor
@@ -113,7 +113,7 @@ public class WM_FO {
 				}
 			}
 
-		} else if (topic.equals("wm-telemetria") && partes[0].equals("METRICS") && partes.length >= 5) {
+		} else if (topic.equals("wm-telemetria-fo") && partes[0].equals("METRICS") && partes.length >= 5) {
 			// solo se imprime la telemetría de las estaciones donde este operario está regando
 			String[] m = mensaje.split("#");
 			if (m[2].equals("WATERING") && m.length >= 6 && estacionesActivas.contains(m[1])) {
@@ -195,6 +195,7 @@ public class WM_FO {
                     System.out.println("Formato: alta_operario#<FO-xx>#<nombre> | alta_estacion#<WS-xx>#<ubicación>");
                 } else {
                     String tipo = alta[0].equalsIgnoreCase("alta_operario") ? "ALTA_OPERARIO" : "ALTA_ESTACION";
+                    enviarIp(producer, idOperador);
                     producer.send("water-requests-topic", tipo + "#" + idOperador + "#" + alta[1].trim() + "#" + alta[2].trim());
                 }
                 continue;
@@ -248,6 +249,18 @@ public class WM_FO {
     }
 
 
+    // Central no puede saber la IP de quien publica en Kafka, así que se la manda el operario
+    // dentro de Docker se indica con la variable FO_IP (la IP del ordenador, no la del contenedor)
+    private static void enviarIp(WateringProducer producer, String idOperador)
+    {
+    	try {
+    		String ip = System.getenv().getOrDefault("FO_IP", java.net.InetAddress.getLocalHost().getHostAddress());
+    		producer.send("water-requests-topic", "IP_OPERARIO#" + idOperador + "#" + ip);
+    	} catch (java.net.UnknownHostException e) {
+    		System.out.println("Aviso: no se ha podido averiguar la IP: " + e.getMessage());
+    	}
+    }
+
     // publica la petición de riego en Kafka y vigila que Central conteste
     public static void solicitarSuministro(WateringProducer producer, String idOperador, String idWS, int duracionSegundos)
     {
@@ -255,6 +268,7 @@ public class WM_FO {
     	estacionesActivas.add(idWS);
     	String mensaje = "REQUEST_WATERING#" + idWS + "#" + idOperador + "#" + duracionSegundos;
     	final long enviado = System.currentTimeMillis();
+    	enviarIp(producer, idOperador);
     	producer.send("water-requests-topic", mensaje);
     	// si en 8 s no llega ninguna respuesta se avisa de que Central no contesta
     	new Thread(() -> {
