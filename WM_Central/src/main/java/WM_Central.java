@@ -1,17 +1,15 @@
+import java.io.FileInputStream;
 import java.net.*;
-import java.util.Collections;
-import java.util.HashSet;
+import java.security.KeyStore;
 import java.util.List;
 import java.util.Scanner;
-import java.util.Set;
+import javax.net.ssl.KeyManagerFactory;
+import javax.net.ssl.SSLContext;
 
 public class WM_Central {
 
 	// productor de Kafka compartido, lo usan el panel, los hilos de cada estación y la consola
 	public static WateringProducer producer;
-
-	// estaciones bloqueadas por una alerta climática (y no por una orden manual); así, al acabar la alerta solo se reactivan esas
-	private static final Set<String> bloqueadasPorClima = Collections.synchronizedSet(new HashSet<>());
 
 	// lanza una orden (START, BLOCK o ACTIVATE) sobre una estación o sobre todas; la usan el panel web y la consola de Central
 	public static String ejecutarComando(String accion, String idWS, int duracion) {
@@ -42,7 +40,7 @@ public class WM_Central {
 					return idWS + " está desconectada: no se puede bloquear";
 				}
 				// una orden manual manda sobre la alerta climática
-				bloqueadasPorClima.remove(idWS);
+				EstacionDAO.marcar(idWS, "bloqueo_clima", false);
 				// se guarda en la BD que está fuera de servicio
 				EstacionDAO.marcarFueraDeServicio(idWS, true);
 				// si tiene una fuga se deja en LEAK, que manda más que el bloqueo
@@ -55,7 +53,7 @@ public class WM_Central {
 				return idWS + " bloqueada (Fuera de Servicio)";
 
 			} else if (accion.equals("ACTIVATE")) {
-				bloqueadasPorClima.remove(idWS);
+				EstacionDAO.marcar(idWS, "bloqueo_clima", false);
 				// con fuga y bloqueada: se quita el bloqueo pero sigue en LEAK hasta que se resuelva la avería
 				if (estado.equals("LEAK") && EstacionDAO.estaFueraDeServicio(idWS)) {
 					EstacionDAO.marcarFueraDeServicio(idWS, false);
@@ -78,6 +76,51 @@ public class WM_Central {
 			System.err.println(e.getMessage());
 			return "Error: " + e.getMessage();
 		}
+	}
+
+	// restaura (revoca) las claves de una estación: queda Fuera de Servicio y no se puede comunicar hasta que su monitor se autentique otra vez desde su menú
+	public static String ejecutarRevocar(String idWS) {
+		try {
+			if (Seguridad.claveDe(idWS) == null) {
+				return idWS + " no tiene claves que revocar";
+			}
+			String estado = EstacionDAO.obtenerEstado(idWS);
+			if (estado.equals("DESCONECTADA")) {
+				// no se le puede avisar: queda anotado para cuando se conecte
+				EstacionDAO.marcarFueraDeServicio(idWS, true);
+			} else {
+				// el bloqueo de abajo es como una orden manual: se recuerda si había alerta para no perderla
+				boolean porClima = EstacionDAO.tieneMarca(idWS, "bloqueo_clima");
+				// se bloquea mientras todavía hay clave para avisarla, y se espera a que cierre el riego si lo había
+				ejecutarComando("BLOCK", idWS, 0);
+				Thread.sleep(2000);
+				EstacionDAO.marcar(idWS, "bloqueo_clima", porClima);
+			}
+			EstacionDAO.marcar(idWS, "revocada", true);
+			Seguridad.revocar(idWS);
+			EventosCentral.auditar(null, "CENTRAL", "CLAVE_REVOCADA", "Claves de " + idWS + " revocadas. " + idWS + " Fuera de Servicio hasta que se autentique de nuevo");
+			return "Claves de " + idWS + " revocadas. Queda Fuera de Servicio hasta que WM_WS_M se autentique de nuevo";
+		} catch (Exception e) {
+			System.err.println(e.getMessage());
+			return "Error: " + e.getMessage();
+		}
+	}
+
+	// socket servidor seguro (TLS) para los monitores; el certificado de Central lo genera certs/generar_certificados
+	private static ServerSocket crearSocketSeguro(int puerto) throws Exception {
+		String ruta = System.getenv().getOrDefault("CENTRAL_KEYSTORE", "central-keystore.p12");
+		char[] password = System.getenv().getOrDefault("CERT_PASSWORD", "passwordCertificados").toCharArray();
+
+		KeyStore keyStore = KeyStore.getInstance("PKCS12");
+		try (FileInputStream fis = new FileInputStream(ruta)) {
+			keyStore.load(fis, password);
+		}
+		KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+		kmf.init(keyStore, password);
+
+		SSLContext contexto = SSLContext.getInstance("TLS");
+		contexto.init(kmf.getKeyManagers(), null, null);
+		return contexto.getServerSocketFactory().createServerSocket(puerto);
 	}
 
 	// da de alta un operario ("OPERARIO") o una estación ("ESTACION"); la usan la consola de Central y los operarios por Kafka
@@ -128,6 +171,10 @@ public class WM_Central {
 			if (activa) {
 				// si ya estaba bloqueada a mano se deja como está, y no la reactivará el fin de la alerta
 				if (EstacionDAO.estaFueraDeServicio(idWS)) {
+					// si lo está por una revocación, se anota la alerta para que no se reactive al autenticarse
+					if (EstacionDAO.tieneMarca(idWS, "revocada")) {
+						EstacionDAO.marcar(idWS, "bloqueo_clima", true);
+					}
 					EventosCentral.add(idWS + " -> alerta climática " + motivo + ": ya estaba Fuera de Servicio");
 					return;
 				}
@@ -138,10 +185,15 @@ public class WM_Central {
 				} else {
 					ejecutarComando("BLOCK", idWS, 0);
 				}
-				bloqueadasPorClima.add(idWS);
+				EstacionDAO.marcar(idWS, "bloqueo_clima", true);
 
-			} else if (bloqueadasPorClima.remove(idWS)) {
+			} else if (EstacionDAO.tieneMarca(idWS, "bloqueo_clima")) {
+				EstacionDAO.marcar(idWS, "bloqueo_clima", false);
 				EventosCentral.add(idWS + " -> fin de la alerta climática");
+				// con las claves revocadas sigue Fuera de Servicio hasta que se autentique
+				if (EstacionDAO.tieneMarca(idWS, "revocada")) {
+					return;
+				}
 				if (estado.equals("REGANDO") || estado.equals("DESCONECTADA")) {
 					// todavía no había llegado a bloquearse: basta con quitar la marca
 					EstacionDAO.marcarFueraDeServicio(idWS, false);
@@ -220,6 +272,16 @@ public class WM_Central {
 			publicador.setDaemon(true);
 			publicador.start();
 
+			// latido cada 3 s en su propio hilo, para que un Kafka caído no lo pare
+			Thread latido = new Thread(() -> {
+				while (true) {
+					EventosCentral.latido();
+					try { Thread.sleep(3000); } catch (InterruptedException ie) { return; }
+				}
+			});
+			latido.setDaemon(true);
+			latido.start();
+
 			// vigilante de riegos: si una estación riega pero lleva más de 8 s sin dar señales, se cierra el riego como interrumpido y se avisa al operario
 			Thread vigilante = new Thread(() -> {
 				try {
@@ -247,7 +309,7 @@ public class WM_Central {
 			vigilante.setDaemon(true);
 			vigilante.start();
 
-			// consola de Central: START#ws#segundos, BLOCK#ws y ACTIVATE#ws, igual que los botones del panel
+			// consola de Central: START#ws#segundos, BLOCK#ws, ACTIVATE#ws y REVOCAR#ws (restaura las claves), igual que los botones del panel
 			new Thread(() -> {
 				Scanner scanner = new Scanner(System.in);
 				while (scanner.hasNextLine()) {
@@ -265,6 +327,9 @@ public class WM_Central {
 						} else if (comando.equals("ACTIVATE") && partes.length >= 2) {
 							System.out.println(ejecutarComando("ACTIVATE", partes[1].trim(), 0));
 
+						} else if (comando.equals("REVOCAR") && partes.length >= 2) {
+							System.out.println(ejecutarRevocar(partes[1].trim()));
+
 						} else if (comando.equals("ALTA_OPERARIO") && partes.length >= 3) {
 							System.out.println(ejecutarAlta("OPERARIO", partes[1], partes[2])[1]);
 
@@ -272,7 +337,7 @@ public class WM_Central {
 							System.out.println(ejecutarAlta("ESTACION", partes[1], partes[2])[1]);
 
 						} else if (!entrada.isEmpty()) {
-							System.out.println("Órdenes: START#<ws|TODAS>#<segundos> | BLOCK#<ws|TODAS> | ACTIVATE#<ws|TODAS> | ALTA_OPERARIO#<FO-xx>#<nombre> | ALTA_ESTACION#<WS-xx>#<ubicación>");
+							System.out.println("Órdenes: START#<ws|TODAS>#<segundos> | BLOCK#<ws|TODAS> | ACTIVATE#<ws|TODAS> | REVOCAR#<ws> | ALTA_OPERARIO#<FO-xx>#<nombre> | ALTA_ESTACION#<WS-xx>#<ubicación>");
 						}
 					} catch (NumberFormatException e) {
 						System.out.println("La duración debe ser un número entero.");
@@ -280,9 +345,9 @@ public class WM_Central {
 				}
 			}).start();
 
-			// socket servidor donde se conectan los monitores de las estaciones
-			ServerSocket skServidor = new ServerSocket(Integer.parseInt(puerto));
-			System.out.println("Escucho el puerto " + puerto);
+			// socket servidor seguro (TLS) donde se conectan los monitores de las estaciones
+			ServerSocket skServidor = crearSocketSeguro(Integer.parseInt(puerto));
+			System.out.println("Escucho el puerto " + puerto + " (TLS)");
 			System.out.println("Panel web en http://localhost:" + puertoWeb);
 
 			/*

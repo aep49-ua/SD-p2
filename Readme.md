@@ -4,6 +4,19 @@ Práctica de Sistemas Distribuidos (curso 2026/27, Universidad de Alicante), hec
 
 Sistema de riego distribuido. **Release 2**: a la central, las estaciones y los operarios de la primera entrega se suman una API REST, un Front web, una oficina meteorológica, un registro de estaciones y la seguridad (TLS, cifrado AES-GCM y auditoría).
 
+## Despliegue con scripts
+
+Desde la raíz del proyecto, con `labsuser.pem` y `despliegue.env` (copia de `scripts/despliegue.env.ejemplo`) en ella.
+
+| Paso | PowerShell | Ubuntu |
+|---|---|---|
+| AWS (instancia ya creada) | `.\scripts\aws.ps1 <IP>` | `./scripts/aws.sh <IP>` |
+| Estación (PC 2) | `.\scripts\estacion.ps1 WS-01` | `./scripts/estacion.sh WS-01` |
+| Operario (PC 1) | `.\scripts\operario.ps1 FO-01` | `./scripts/operario.sh FO-01` |
+| Clima (PC 1) | `.\scripts\clima.ps1` | `./scripts/clima.sh` |
+
+En PowerShell, antes: `Set-ExecutionPolicy -Scope Process Bypass`.
+
 ## Carpetas
 
 - `WM_Central`: la central. Sockets TLS para las estaciones (5000), Kafka, SQLite y panel web (8080).

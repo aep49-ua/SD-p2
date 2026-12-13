@@ -40,6 +40,8 @@
   #btn-START:hover:not(:disabled) { background: #26762f; }
   #btn-BLOCK { background: #e08a00; color: #fff; border-color: #e08a00; }
   #btn-BLOCK:hover:not(:disabled) { background: #c47900; }
+  #btn-REVOCAR { background: #b3261e; color: #fff; border-color: #b3261e; }
+  #btn-REVOCAR:hover:not(:disabled) { background: #8f1e18; }
   #seleccion { font-size: 14px; margin-left: auto; color: #333; }
   #estadoCmd { font-size: 14px; min-height: 20px; margin-bottom: 8px; }
   #estadoCmd.ok { color: #1d7a2c; }
@@ -94,6 +96,7 @@
       <button id="btn-START" onclick="orden('START')">Iniciar riego</button>
       <button id="btn-BLOCK" onclick="orden('BLOCK')">Bloquear WS</button>
       <button id="btn-ACTIVATE" onclick="orden('ACTIVATE')">Activar WS</button>
+      <button id="btn-REVOCAR" onclick="orden('REVOCAR')">Restaurar claves</button>
       <label><input type="checkbox" id="todas"> Todas las WS</label>
       <span id="seleccion">Ninguna estación seleccionada</span>
     </div>
@@ -164,7 +167,7 @@
   function botones() {
     var todas = document.getElementById('todas').checked;
     var ok = todas || seleccionada !== null;
-    ['START', 'BLOCK', 'ACTIVATE'].forEach(function (a) {
+    ['START', 'BLOCK', 'ACTIVATE', 'REVOCAR'].forEach(function (a) {
       document.getElementById('btn-' + a).disabled = !ok;
     });
   }
@@ -258,13 +261,31 @@
       info.textContent = 'La duración debe ser un número entero mayor que 0.';
       return;
     }
+    if (accion === 'REVOCAR') {
+      if (todas) {
+        info.className = 'error';
+        info.textContent = 'Las claves se restauran estación a estación: desmarca "Todas las WS".';
+        return;
+      }
+      if (!confirm('¿Restaurar las claves de ' + destino + '? Quedará Fuera de Servicio hasta que su monitor se autentique de nuevo.')) {
+        return;
+      }
+    }
     if (accion === 'BLOCK' && !confirm('¿Bloquear ' + (todas ? 'TODAS las estaciones' : destino) + '? Un riego en curso se interrumpirá.')) {
       return;
     }
     var url = '/api/cmd?accion=' + accion + '&ws=' + encodeURIComponent(destino) + '&dur=' + encodeURIComponent(dur);
     info.className = '';
     info.textContent = 'Enviando orden...';
-    fetch(url, { method: 'POST' })
+    fetch(url, { method: 'POST', headers: { 'X-API-Key': sessionStorage.getItem('clave') || '' } })
+      .then(function (r) {
+        if (r.status !== 401) return r;
+        // la primera vez (o si está mal) se pide la clave y se repite la orden
+        var clave = prompt('Clave de API (API_KEY):');
+        if (!clave) return r;
+        sessionStorage.setItem('clave', clave);
+        return fetch(url, { method: 'POST', headers: { 'X-API-Key': clave } });
+      })
       .then(function (r) { return r.text().then(function (t) { return { ok: r.ok, t: t }; }); })
       .then(function (x) { info.className = x.ok ? 'ok' : 'error'; info.textContent = x.t; actualizar(); })
       .catch(function () { info.className = 'error'; info.textContent = 'No se pudo contactar con WM_Central.'; });
